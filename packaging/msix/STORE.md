@@ -13,8 +13,8 @@ manage. Bump the version in `Cargo.toml` first: the Store takes only a higher ve
    - Description: the opening of the README, and the feature list if you like.
    - Screenshots: `docs/app.png`, `docs/frosted.png`, `docs/finish.png`, `docs/behavior.png`,
      `docs/presets.png`, and `docs/settings.png`.
-   - Privacy policy URL: `https://github.com/xnixy/blurman#privacy-policy`
-   - Website: `https://github.com/xnixy/blurman`
+   - Privacy policy URL: `https://github.com/ruxnlabs/blurman#privacy-policy`
+   - Website: `https://github.com/ruxnlabs/blurman`
 3. **Properties:** category Personalization, or Utilities & tools.
 4. **Age ratings:** the questionnaire answers are all "no": no user content, no chat, no purchases,
    and no data collection.

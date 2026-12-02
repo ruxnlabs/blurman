@@ -67,7 +67,7 @@ To build it yourself you need [Rust](https://rustup.rs) 1.95 or newer with the M
 The window is drawn with WinUI 3, through Microsoft's [windows-reactor](https://github.com/microsoft/windows-rs/tree/master/crates/libs/reactor), from a pinned windows-rs commit with a few small patches in `vendor/windows-reactor`. The first build downloads the Windows App Runtime from NuGet (with Windows' own `curl` and `tar`) and puts it next to the exe; later builds use the copy it keeps.
 
 ```powershell
-git clone https://github.com/xnixy/blurman.git
+git clone https://github.com/ruxnlabs/blurman.git
 cd blurman
 cargo build --release
 ```
