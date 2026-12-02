@@ -51,13 +51,14 @@ pub fn start(shared: Arc<Shared>) {
             std::thread::sleep(MINIMIZE_WAIT);
             match run() {
                 Ok(picked) => picker_shared.set_picked(picked),
-                Err(err) => picker_shared.set_status(err),
+                // A short note, not the status line: nothing would clear it from there.
+                Err(err) => picker_shared.set_notice(err),
             }
             picker_shared.show_window();
         });
     if spawned.is_err() {
         // Without the thread nothing would bring the window back.
-        shared.set_status("Could not start the window picker.");
+        shared.set_notice("Could not start the window picker.");
         shared.show_window();
     }
 }

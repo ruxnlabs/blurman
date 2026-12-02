@@ -24,6 +24,13 @@ const RESCAN: Duration = Duration::from_secs(1);
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// How long a short message stays at the bottom of the window.
 const TOAST_FOR: Duration = Duration::from_secs(5);
+/// The window's size when it first opens, where the screen has room for it.
+const OPEN_WIDTH: f64 = 1180.0;
+const OPEN_HEIGHT: f64 = 780.0;
+/// Below this width the sidebar is a rail of icons, which leaves the editor room for its rows.
+const COMPACT_BELOW: f64 = 1140.0;
+/// Below this width the Apps page shows the list or the editor, not both.
+const ONE_PANE_BELOW: f64 = 960.0;
 
 pub(super) const THEMES: [&str; 3] = ["windows", "light", "dark"];
 pub(super) const GLASSES: [&str; 3] = ["mica", "mica-alt", "acrylic"];
@@ -106,6 +113,9 @@ pub struct MainWindow {
     pub(super) skip_draft: String,
     /// The shortcut being recorded.
     pub(super) recording: Option<HotkeyAction>,
+    /// A schedule time still being typed, until it reads as a whole time.
+    pub(super) from_draft: Option<String>,
+    pub(super) until_draft: Option<String>,
     pub(super) toast: Option<String>,
     pub(super) hwnd: isize,
     /// Where the window opened (its last place, if still on a monitor) and where it is now.
@@ -128,6 +138,9 @@ pub enum Message {
     Tab(Option<Rc<str>>),
     Search(Rc<str>),
     PickWindow,
+    /// Back to the app list, where the window is too narrow to show it beside the editor.
+    Back,
+    RestorePresets,
     /// A row picked in one of the list's three groups.
     Select(usize, Option<usize>),
     Enabled(String, bool),
@@ -143,6 +156,7 @@ pub enum Message {
     TintClosed(ContentDialogResult),
     Saturation(f64),
     Milk(f64),
+    AdaptLight(bool),
     Contrast(f64),
     Grain(f64),
     Focus(Option<usize>),
@@ -228,6 +242,8 @@ impl Component for MainWindow {
             only_draft: String::new(),
             skip_draft: String::new(),
             recording: None,
+            from_draft: None,
+            until_draft: None,
             toast: None,
             hwnd: 0,
             start_placement: saved_placement(),
@@ -250,6 +266,13 @@ impl Component for MainWindow {
                 self.rescan();
                 self.sync_from_disk();
                 self.take_news(context);
+                // Another window came in front mid-recording: the effect thread took its
+                // shortcuts back, so the recorder stops waiting for keys.
+                if self.recording.is_some()
+                    && !self.shared.recording_shortcut.load(Ordering::SeqCst)
+                {
+                    self.recording = None;
+                }
                 if let Some(process) = self.shared.picked.take() {
                     self.flush_drafts(context);
                     self.page = Page::Apps;
@@ -269,7 +292,30 @@ impl Component for MainWindow {
             Message::Page(page) => {
                 self.flush_drafts(context);
                 self.stop_recording();
+                // A time left half typed goes back to the one that is saved.
+                self.from_draft = None;
+                self.until_draft = None;
                 self.page = page;
+            }
+            Message::Back => {
+                self.flush_drafts(context);
+                self.selected = None;
+            }
+            Message::RestorePresets => {
+                let missing = self.settings.missing_presets();
+                if !missing.is_empty() {
+                    let count = missing.len();
+                    self.settings.presets.extend(missing);
+                    self.save_settings(context);
+                    self.notify(
+                        context,
+                        if count == 1 {
+                            "Added 1 built-in preset".to_string()
+                        } else {
+                            format!("Added {count} built-in presets")
+                        },
+                    );
+                }
             }
             Message::Tab(text) => {
                 self.tab = match text.as_deref() {
@@ -279,7 +325,12 @@ impl Component for MainWindow {
                 }
             }
             Message::Search(text) => self.search = text.to_string(),
-            Message::PickWindow => crate::picker::start(self.shared.clone()),
+            // Blurman steps aside first, so it is not in the way of the window to click. The
+            // picker brings it back.
+            Message::PickWindow => {
+                minimize(self.hwnd);
+                crate::picker::start(self.shared.clone());
+            }
             Message::Select(group, Some(index)) => {
                 let picked = self
                     .entries()
@@ -368,6 +419,9 @@ impl Component for MainWindow {
             Message::Milk(value) => {
                 let value = clamp(value, 0, mapping::MILK_MAX);
                 self.change_look(context, |look| look.finish.milk = value);
+            }
+            Message::AdaptLight(on) => {
+                self.change_look(context, |look| look.finish.adapt_light = on);
             }
             Message::Contrast(value) => {
                 let value = clamp(value, 0, mapping::CONTRAST_MAX);
@@ -508,6 +562,7 @@ impl Component for MainWindow {
                     self.recording = Some(action);
                     // The effect thread lets its shortcuts go, so the keys reach the window.
                     self.shared.recording_shortcut.store(true, Ordering::SeqCst);
+                    ipc::signal(ipc::msg_settings());
                 }
             }
             Message::ClearShortcut(action) => {
@@ -534,14 +589,26 @@ impl Component for MainWindow {
                 self.settings.auto_pause.schedule = on;
                 self.save_settings(context);
             }
-            // A time is saved only once it reads as one; until then the last good one stays.
+            // A time is saved only once it is typed to the end; until then the last one stays.
             Message::From(text) => {
-                self.settings.auto_pause.from = text.trim().to_string();
-                self.save_settings(context);
+                let text = text.trim().to_string();
+                if rules::whole_clock(&text) {
+                    self.from_draft = None;
+                    self.settings.auto_pause.from = text;
+                    self.save_settings(context);
+                } else {
+                    self.from_draft = Some(text);
+                }
             }
             Message::Until(text) => {
-                self.settings.auto_pause.until = text.trim().to_string();
-                self.save_settings(context);
+                let text = text.trim().to_string();
+                if rules::whole_clock(&text) {
+                    self.until_draft = None;
+                    self.settings.auto_pause.until = text;
+                    self.save_settings(context);
+                } else {
+                    self.until_draft = Some(text);
+                }
             }
             Message::Theme(Some(index)) => {
                 self.settings.appearance.theme = THEMES[index.min(2)].into();
@@ -606,8 +673,9 @@ impl Component for MainWindow {
 
     fn view(&self, _input: &WindowInput, context: &mut ViewContext<Self>) -> View {
         context.window_title("Blurman");
+        let (width, height) = opening_size();
         let mut visuals = WindowVisuals::new()
-            .client_size(1180.0, 780.0)
+            .client_size(width, height)
             .constraints(WindowConstraints {
                 min_width: Some(720.0),
                 min_height: Some(520.0),
@@ -778,7 +846,7 @@ impl MainWindow {
         }
     }
 
-    /// Messages from the other threads: a short note, or a newer Blurman.
+    /// Messages from the other threads: a short note.
     fn take_news(&mut self, context: &ComponentContext<Self>) {
         if let Some(text) = self.shared.notice.take() {
             self.notify(context, text);
@@ -869,10 +937,40 @@ impl MainWindow {
 
     fn stop_recording(&mut self) {
         if self.recording.take().is_some() {
-            self.shared
-                .recording_shortcut
-                .store(false, Ordering::SeqCst);
+            // The effect thread registers the shortcuts again, unless it already has.
+            if self.shared.recording_shortcut.swap(false, Ordering::SeqCst) {
+                ipc::signal(ipc::msg_settings());
+            }
         }
+    }
+
+    /// The window's width in WinUI's units, once it has a handle.
+    fn width(&self) -> Option<f64> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::HiDpi::GetDpiForWindow;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let hwnd = target::hwnd_of(self.hwnd);
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        let dpi = unsafe {
+            GetClientRect(hwnd, &mut rect).ok()?;
+            GetDpiForWindow(hwnd)
+        };
+        (dpi > 0 && rect.right > 0).then(|| rect.right as f64 * 96.0 / dpi as f64)
+    }
+
+    /// The sidebar as a rail of icons: by its setting, or because the window is too narrow for
+    /// the words beside the list and the editor.
+    pub(super) fn compact(&self) -> bool {
+        self.settings.appearance.compact_sidebar
+            || self.width().is_some_and(|width| width < COMPACT_BELOW)
+    }
+
+    /// Too narrow for the app list beside the editor: the Apps page shows one at a time.
+    pub(super) fn one_pane(&self) -> bool {
+        self.width().is_some_and(|width| width < ONE_PANE_BELOW)
     }
 
     /// A key pressed while recording `self.recording`. Esc keeps the old shortcut, Backspace or
@@ -1058,7 +1156,7 @@ impl MainWindow {
 
 impl MainWindow {
     fn sidebar(&self, context: &ViewContext<Self>) -> View {
-        let compact = self.settings.appearance.compact_sidebar;
+        let compact = self.compact();
         let mut top: Vec<View> = Vec::new();
         if compact {
             let label = if self.store.paused {
@@ -1082,8 +1180,32 @@ impl MainWindow {
                         },
                         16.0,
                     ))
-                    .into(),
+                    .tooltip(label),
             );
+            // The rail has no room for the status card's words, so what it would say (a problem,
+            // or an auto-pause) is a mark here with the words on hover.
+            let auto = self.shared.auto_paused.get();
+            let status = self.shared.status();
+            let note = if !status.is_empty() {
+                Some(status)
+            } else {
+                auto.map(|reason| format!("Auto-paused: {reason}"))
+            };
+            if let Some(note) = note {
+                top.push(
+                    Border::new()
+                        .height(32.0)
+                        .margin(Thickness::new(0.0, 0.0, 0.0, 6.0))
+                        .automation_name(note.clone())
+                        .content(
+                            glyph("\u{E7BA}", 16.0)
+                                .foreground(ThemeBrush::SystemCaution)
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        )
+                        .tooltip(note),
+                );
+            }
         } else {
             top.push(self.status_card(context));
         }
@@ -1108,8 +1230,7 @@ impl MainWindow {
             .into()
     }
 
-    /// What Blurman is doing right now, with Pause all or Resume, and a newer Blurman if one is
-    /// out.
+    /// What Blurman is doing right now, with Pause all or Resume.
     fn status_card(&self, context: &ViewContext<Self>) -> View {
         let paused = self.store.paused;
         let auto = self.shared.auto_paused.get();
@@ -1139,6 +1260,10 @@ impl MainWindow {
             (Some(reason), false, _) => (
                 "Auto-paused".to_string(),
                 format!("{reason}. Apps frost again once that ends."),
+            ),
+            (None, false, 0) => (
+                "Nothing frosted yet".to_string(),
+                "Pick an app on the Apps page to put glass behind it.".to_string(),
             ),
             (None, false, 1) => (
                 "Frosting 1 app".to_string(),
@@ -1220,6 +1345,12 @@ impl MainWindow {
         if selected {
             button = button.background(ThemeBrush::SubtleSecondary);
         }
+        // The rail shows no words, so each page's name comes up on hover.
+        let button: View = if compact {
+            button.tooltip(label)
+        } else {
+            button.into()
+        };
         let pill: View = if selected {
             Border::new()
                 .width(3.0)
@@ -1257,7 +1388,9 @@ fn placement_path() -> std::path::PathBuf {
 /// change, opens it where Windows puts new windows instead.
 fn saved_placement() -> Option<WindowPlacement> {
     use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL,
+    };
     let text = std::fs::read_to_string(placement_path()).ok()?;
     let saved: SavedPlacement = serde_json::from_str(&text).ok()?;
     if saved.width < 200 || saved.height < 200 {
@@ -1269,16 +1402,79 @@ fn saved_placement() -> Option<WindowPlacement> {
         right: saved.x + saved.width,
         bottom: saved.y + saved.height,
     };
-    if unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) }.is_invalid() {
+    let monitor = unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) };
+    if monitor.is_invalid() {
         return None;
     }
+    // Pulled back inside the monitor's work area: a window saved mostly off screen, or on a
+    // bigger screen than this one, would open where it cannot be reached.
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut x, mut y, mut width, mut height) = (saved.x, saved.y, saved.width, saved.height);
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        let work = info.rcWork;
+        (x, width) = fit(x, width, work.left, work.right);
+        (y, height) = fit(y, height, work.top, work.bottom);
+    }
     Some(WindowPlacement {
-        x: saved.x,
-        y: saved.y,
-        width: saved.width,
-        height: saved.height,
+        x,
+        y,
+        width,
+        height,
         maximized: saved.maximized,
     })
+}
+
+/// One axis of a window, moved and shrunk to lie within `low..high`. A few pixels over the edge
+/// are left alone: a snapped window's invisible border sits there.
+fn fit(start: i32, size: i32, low: i32, high: i32) -> (i32, i32) {
+    const SLACK: i32 = 16;
+    let size = size.min(high - low + 2 * SLACK);
+    let start = start.clamp(low - SLACK, (high + SLACK - size).max(low - SLACK));
+    (start, size)
+}
+
+/// The size the window first opens at: the design's, or what fits the main screen's work area,
+/// so a laptop at 150% does not get a window taller than its screen.
+fn opening_size() -> (f64, f64) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut work = RECT::default();
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work as *mut RECT as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    let dpi = unsafe { GetDpiForSystem() };
+    if read.is_err() || dpi == 0 {
+        return (OPEN_WIDTH, OPEN_HEIGHT);
+    }
+    let scale = 96.0 / dpi as f64;
+    // Room for the window's own frame and title bar, which the client size leaves out.
+    let room_wide = (work.right - work.left) as f64 * scale - 32.0;
+    let room_tall = (work.bottom - work.top) as f64 * scale - 56.0;
+    (
+        OPEN_WIDTH.min(room_wide).max(720.0),
+        OPEN_HEIGHT.min(room_tall).max(520.0),
+    )
+}
+
+fn minimize(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_MINIMIZE};
+    let hwnd = target::hwnd_of(hwnd);
+    if !hwnd.0.is_null() {
+        unsafe {
+            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+        }
+    }
 }
 
 fn save_placement(placement: WindowPlacement) {

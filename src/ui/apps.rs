@@ -6,6 +6,7 @@ use super::window::{Entry, MainWindow, Message, Naming, Tab, FOCUSES, TINTS};
 use crate::mapping::{self, BlurStyle, TintSource};
 use crate::rules::Rule;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use windows_reactor::*;
 
 impl MainWindow {
@@ -90,18 +91,62 @@ impl MainWindow {
                 .into(),
             );
         }
-        let panes = Grid::new()
-            .columns([GridLength::Pixel(340.0), GridLength::STAR])
-            .column_spacing(24.0)
-            .children((
-                card(
-                    Thickness::new(0.0, 0.0, 0.0, 6.0),
-                    StackPanel::new().children(list),
+        let list = card(
+            Thickness::new(0.0, 0.0, 0.0, 6.0),
+            StackPanel::new().children(list),
+        )
+        .vertical_alignment(VerticalAlignment::Top);
+        // The list and the editor scroll on their own, so an app picked far down the list still
+        // has its sliders in view. Each leaves room at the bottom, and the editor beside its
+        // scroll bar.
+        let scroll = |content: View, right: f64| {
+            ScrollViewer::new().content(
+                Border::new()
+                    .padding(Thickness::new(0.0, 0.0, right, 28.0))
+                    .content(content),
+            )
+        };
+        let panes: View = if self.one_pane() {
+            // A narrow window shows one at a time: the list, or the picked app with a way back.
+            if self.selected.is_some() {
+                let back = Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .automation_name("Back to all apps")
+                    .on_click(context.message(Message::Back))
+                    .content(with_glyph("\u{E72B}", "All apps"));
+                scroll(
+                    StackPanel::new()
+                        .spacing(12.0)
+                        .children((back, self.editor(context)))
+                        .into(),
+                    12.0,
                 )
-                .vertical_alignment(VerticalAlignment::Top),
-                Border::new().grid_column(1).content(self.editor(context)),
-            ));
-        page_frame(StackPanel::new().spacing(20.0).children((header, panes)))
+                .grid_row(1)
+                .into()
+            } else {
+                scroll(list.into(), 0.0).grid_row(1).into()
+            }
+        } else {
+            Grid::new()
+                .columns([GridLength::Pixel(340.0), GridLength::STAR])
+                .column_spacing(24.0)
+                .grid_row(1)
+                .children((
+                    scroll(list.into(), 0.0),
+                    scroll(self.editor(context), 12.0).grid_column(1),
+                ))
+                .into()
+        };
+        Border::new()
+            .padding(Thickness::new(32.0, 4.0, 32.0, 0.0))
+            .content(
+                Grid::new()
+                    .rows([GridLength::Auto, GridLength::STAR])
+                    .row_spacing(20.0)
+                    .children((header, panes)),
+            )
+            .into()
     }
 
     fn row(&self, entry: &Entry, context: &ViewContext<Self>) -> View {
@@ -309,23 +354,46 @@ impl MainWindow {
                 ))
                 .vertical_alignment(VerticalAlignment::Center),
             ));
+        let mut parts: Vec<View> = vec![header.into()];
+        // Why a frosted app may not look frosted right now.
+        let note = |title: &str, words: &str| -> View {
+            InfoBar::new()
+                .title(title)
+                .message(words)
+                .severity(InfoBarSeverity::Warning)
+                .is_open(true)
+                .is_closable(false)
+                .into()
+        };
+        if group.is_some_and(|group| group.elevated) {
+            parts.push(note(
+                "Runs as administrator",
+                "Blurman can frost it only while Blurman runs as administrator too.",
+            ));
+        } else if rule.enabled && group.is_some_and(|group| group.fullscreen) {
+            parts.push(note(
+                "Fullscreen",
+                "Blurman leaves a window that covers the screen alone. It frosts again when it stops.",
+            ));
+        }
+        parts.push(self.preview_block(rule));
+        parts.push(tabs.into());
+        parts.push(card(Thickness::new(0.0, 0.0, 0.0, 0.0), panel).into());
+        parts.push(remove.into());
         StackPanel::new()
             .spacing(16.0)
             .max_width(760.0)
             .horizontal_alignment(HorizontalAlignment::Stretch)
-            .children((
-                header,
-                self.preview_block(rule),
-                tabs,
-                card(Thickness::new(0.0, 0.0, 0.0, 0.0), panel),
-                remove,
-            ))
+            .children(parts)
             .into()
     }
 
     fn look_rows(&self, rule: &Rule, context: &ViewContext<Self>) -> View {
         let look = rule.look;
-        let acrylic = look.style == BlurStyle::Acrylic;
+        // Where this PC cannot draw the adjustable blur (Windows 10), Frost is system acrylic
+        // too, and its slider sets how milky the glass is.
+        let fallback = self.shared.fallback.load(Ordering::SeqCst);
+        let acrylic = look.style == BlurStyle::Acrylic || fallback;
         let preset = self
             .settings
             .presets
@@ -335,13 +403,21 @@ impl MainWindow {
         rows(vec![
             row_under(
                 "Glass",
-                "Frost blurs what is behind the app. Acrylic is Windows' own milky glass.",
+                if fallback {
+                    "This PC cannot draw adjustable blur, so both use Windows' own milky glass."
+                } else {
+                    "Frost blurs what is behind the app. Acrylic is Windows' own milky glass."
+                },
                 RadioButtons::new()
                     .automation_name("Glass")
                     .width(260.0)
                     .items_source(["Frost", "Acrylic"])
                     .max_columns(2)
-                    .selected_index(Some(if acrylic { 1 } else { 0 }))
+                    .selected_index(Some(if look.style == BlurStyle::Acrylic {
+                        1
+                    } else {
+                        0
+                    }))
                     .on_selection_changed(context.callback(Message::Style)),
             ),
             row(
@@ -463,7 +539,21 @@ impl MainWindow {
                     .into(),
             );
         }
-        rows(vec![
+        // Acrylic is Windows' own glass: it takes the tint's color and nothing else on this tab.
+        let plain =
+            rule.look.style == BlurStyle::Acrylic || self.shared.fallback.load(Ordering::SeqCst);
+        let mut items: Vec<View> = Vec::new();
+        if plain {
+            items.push(
+                Border::new()
+                    .padding(Thickness::new(16.0, 10.0, 16.0, 10.0))
+                    .content(warning(
+                        "Acrylic uses only the tint's color. Saturation, milk, contrast and grain need Frost, on the Look tab.",
+                    ))
+                    .into(),
+            );
+        }
+        items.extend(vec![
             row(
                 "Tint",
                 "A color laid over the glass: one you pick, or the Windows theme or accent color.",
@@ -502,6 +592,11 @@ impl MainWindow {
                 slider(finish.milk, 0, mapping::MILK_MAX, "", "Milk", context.callback(Message::Milk)),
             ),
             row(
+                "Adapt to light mode",
+                "While Windows apps are in light mode, glass with no milk of its own is shown milky, so a light app does not turn grey. Turn it off for an app that stays dark.",
+                switch(finish.adapt_light, "Adapt to light mode", context.callback(Message::AdaptLight)),
+            ),
+            row(
                 "Contrast",
                 "Punchier glass.",
                 slider(
@@ -518,7 +613,8 @@ impl MainWindow {
                 "Fine noise, like real frosted glass. It shows on the app, not in the preview.",
                 slider(finish.grain, 0, mapping::GRAIN_MAX, "", "Grain", context.callback(Message::Grain)),
             ),
-        ])
+        ]);
+        rows(items)
     }
 
     fn behavior_rows(&self, rule: &Rule, context: &ViewContext<Self>) -> View {
@@ -585,7 +681,7 @@ impl MainWindow {
             ),
             row_with(
                 "Only these windows",
-                "Frost only windows whose title has one of these words. Empty frosts every window.",
+                "Frost only windows whose title has one of these words. Empty frosts every window. * stands for anything, and | goes between several.",
                 chips(&rule.only_titles, Message::RemoveOnly, "Stop limiting to"),
                 adder(
                     &self.only_draft,
