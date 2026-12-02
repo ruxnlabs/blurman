@@ -452,7 +452,7 @@ impl MainWindow {
                     .vertical_alignment(VerticalAlignment::Center),
                     HyperlinkButton::new()
                         .content("Source on GitHub")
-                        .navigate_uri("https://github.com/xnixy/blurman")
+                        .navigate_uri("https://github.com/ruxnlabs/blurman")
                         .unwrap_or_else(|_| HyperlinkButton::new().content("Source on GitHub")),
                 )),
         ));
