@@ -95,7 +95,8 @@ impl Preview {
 
     /// Show `look`.
     pub fn set_look(&self, look: &Look) -> Result<()> {
-        let mut finish = look.finish;
+        // As the glass behind the app is drawn: milky while Windows apps are in light mode.
+        let mut finish = look.finish.shown(!crate::system::system_colors().dark);
         let radius = match look.style {
             BlurStyle::Frost => mapping::blur_strength_to_radius(look.blur),
             // Acrylic's slider sets how milky it is.

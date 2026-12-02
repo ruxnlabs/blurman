@@ -21,12 +21,12 @@ The window has a sidebar with five pages, and what Blurman is doing right now, w
 
 - **Apps** lists every app in one place, with its icon: frosted apps first, then apps whose rule is switched off, then everything else that is open. Search it, or use **Pick a window** to step Blurman aside and click the window you mean. Each frosted app has a switch to turn it off and on.
 - Click an app to edit it. A **preview** at the top shows its glass, drawn with the same effects Blurman puts behind the app, and follows every slider. **Look** sets **Frost** or **Acrylic**, **transparency**, and **blur**, and puts a preset on it. Frost blurs what is behind the window. Acrylic is the milky system glass, and its slider sets how milky it is. Changes apply as you make them.
-- **Finish** adds a **tint** (a color you pick, or one that follows the Windows theme or accent color), **saturation** from grey to vivid, **milk**, **contrast**, and fine **grain**. Milk lifts what shows through to a bright, milky glass while keeping its color, the way Windows light acrylic does, so an app in light mode looks frosted instead of grey. Acrylic takes the tint color too.
+- **Finish** adds a **tint** (a color you pick, or one that follows the Windows theme or accent color), **saturation** from grey to vivid, **milk**, **contrast**, and fine **grain**. Milk lifts what shows through to a bright, milky glass while keeping its color, the way Windows light acrylic does, so an app in light mode looks frosted instead of grey. Glass with no milk of its own gets it by itself while Windows apps are in light mode; **Adapt to light mode** turns that off for an app that stays dark. Acrylic takes the tint color too.
 - **Behavior** is per app. **While you use it** can stay the same (the default), turn **Lighter**, or go **Solid** while the app has focus, fading back to frosted when you move on. **Only titles** and **Skip titles** frost some of an app's windows and not others, like every Chrome window except YouTube. Titles are checked again as they change.
-- **Presets** keeps saved looks you can put on any app. Blurman comes with Subtle, Heavy glass, Vibrant, Smoke, Milky, and Light apps, which is made for apps in light mode. Save your own from an app's Look tab, and rename or delete them on the Presets page.
+- **Presets** keeps saved looks you can put on any app. Blurman comes with Subtle, Heavy glass, Vibrant, Smoke, Milky, and Light apps, which is made for apps in light mode. Save your own from an app's Look tab, and rename or delete them on the Presets page, which can also add back any built-in preset your list lacks.
 - New glass eases into focus instead of snapping on.
 - Rules are saved per app and come back on every new window of that app. New windows are faded the moment the app creates them, so they never appear solid first.
-- The Blurman window is a native Windows 11 app (WinUI 3) on one sheet of glass: **Mica**, **Mica Alt**, or **Acrylic**, picked in **Settings**. It stays glass while you use other apps instead of going flat.
+- The Blurman window is a native Windows 11 app (WinUI 3) on one sheet of glass: **Mica**, **Mica Alt**, or **Acrylic**, picked in **Settings**. It stays glass while you use other apps instead of going flat. Made narrow, it shows the app list or the picked app, one at a time.
 - **Settings** also picks the theme: light, dark, or whatever Windows is set to. The window follows the Windows accent color. A **compact sidebar** shows only icons.
 - It works with screen readers and the keyboard, and follows Windows' high contrast and text size.
 - **Pause all** puts every app back without deleting rules. Deleting a rule, or every rule from Settings, asks first.
@@ -93,6 +93,7 @@ blurman apply chrome.exe --tint "#1a2b3c" --tint-amount 30 --saturation 150 --gr
 blurman apply chrome.exe --tint-from accent         # follow the Windows accent color
 blurman apply explorer.exe --preset "Light apps"    # milky glass for an app in light mode
 blurman apply notepad.exe --milk 85                 # or just add milk
+blurman apply discord.exe --adapt-light off         # a dark app: no milk in Windows light mode
 blurman apply chrome.exe --contrast 30              # punchier glass
 blurman apply chrome.exe --skip-title YouTube --skip-title Netflix    # leave those windows alone
 blurman apply chrome.exe --skip-title ""            # clear the skip list
@@ -102,10 +103,10 @@ blurman pause                                       # also: resume, toggle
 blurman status                                      # what is frosted; --json for scripts
 blurman startup on                                  # start with Windows; also: off, or no word to see which
 blurman export my-glass.json                        # rules and presets to a file
-blurman import my-glass.json                        # add them back; --replace to start over
+blurman import my-glass.json                        # add them back; --replace to start over with what the file has
 ```
 
-Options you leave out of `apply` keep the app's current values. Transparency ranges from 10 to 70 percent, blur from 1 to 100, tint amount from 0 to 80, saturation from 0 to 200 (100 leaves colors as they are), milk and contrast from 0 to 100, and grain from 0 to 100. `--style` is `frost` (the default) or `acrylic`, `--tint-from` is `custom`, `theme`, or `accent`, and `--focus` is `same`, `lighter`, or `solid`. A title pattern matches anywhere in the title, and `*` is a wildcard.
+Options you leave out of `apply` keep the app's current values. Transparency ranges from 10 to 70 percent, blur from 1 to 100, tint amount from 0 to 80, saturation from 0 to 200 (100 leaves colors as they are), milk and contrast from 0 to 100, and grain from 0 to 100. `--style` is `frost` (the default) or `acrylic`, `--tint-from` is `custom`, `theme`, or `accent`, `--adapt-light` is `on` or `off`, and `--focus` is `same`, `lighter`, or `solid`. A title pattern matches anywhere in the title, and `*` is a wildcard.
 
 A copy you build yourself keeps rules in `%APPDATA%\Blurman\rules.json` and settings, shortcuts, and presets in `settings.json` next to it, and **Start with Windows** adds a `Blurman` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The Store version keeps the same files in its own app folder, which **Settings** shows, and starts through Windows' startup apps. `blurman export` and `blurman import` move rules and presets between the two.
 

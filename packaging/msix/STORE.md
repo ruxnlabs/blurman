@@ -33,8 +33,8 @@ manage. Bump the version in `Cargo.toml` first: the Store takes only a higher ve
 > shortcuts the user can change or turn off.
 >
 > Two undocumented calls are used, both read-only or limited to Blurman's own windows:
-> SetWindowCompositionAttribute applies the acrylic blur to Blurman's own glass windows on Windows 10,
-> where the composition blur is not available; NtQueryWnfStateData reads whether Do not disturb is
+> SetWindowCompositionAttribute applies the system acrylic blur to Blurman's own glass windows, for
+> an app set to Acrylic and on Windows 10, where the composition blur is not available; NtQueryWnfStateData reads whether Do not disturb is
 > on, only if the user turns on "pause during Do not disturb".
 >
 > Blurman collects no data and makes no network requests; updates come from the Store.
