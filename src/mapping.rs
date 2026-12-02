@@ -51,6 +51,10 @@ pub const CONTRAST_MAX: u8 = 100;
 /// How far what shows through is lifted toward milky white, in percent, keeping its color. This
 /// is what keeps the glass behind an app in light mode bright instead of grey.
 pub const MILK_MAX: u8 = 100;
+/// The milk and the color boost a finish that adapts gets while Windows apps are in light mode.
+/// Full milk leaves no dark smudges on a white app, and the boost keeps the colors behind it.
+pub const LIGHT_MILK: u8 = 100;
+pub const LIGHT_SATURATION_BOOST: f32 = 1.7;
 
 /// The tint used when a rule never picked one, and the color acrylic always used before.
 pub const TINT_DEFAULT: Rgb = Rgb(0x18, 0x18, 0x18);
@@ -123,6 +127,9 @@ pub struct Finish {
     pub grain: u8,
     pub contrast: u8,
     pub milk: u8,
+    /// While Windows apps are in light mode, show this finish with milk (see [`Finish::shown`]).
+    /// On unless switched off, so rules saved before it existed adapt too.
+    pub adapt_light: bool,
 }
 
 impl Default for Finish {
@@ -135,11 +142,33 @@ impl Default for Finish {
             grain: 0,
             contrast: 0,
             milk: 0,
+            adapt_light: true,
         }
     }
 }
 
 impl Finish {
+    /// Whether this finish changes with the Windows app mode: it adapts, and has no milk of its
+    /// own. A finish with milk already says how bright its glass is.
+    pub fn adapts(&self) -> bool {
+        self.adapt_light && self.milk == 0
+    }
+
+    /// The finish as it is drawn. In light mode a finish that adapts gets milk, so the dark
+    /// parts of what is behind a white app do not show through it as grey, and stronger colors,
+    /// since milk makes them paler.
+    pub fn shown(self, light_mode: bool) -> Self {
+        if !light_mode || !self.adapts() {
+            return self;
+        }
+        let saturation = (self.saturation as f32 * LIGHT_SATURATION_BOOST).round() as u8;
+        Self {
+            milk: LIGHT_MILK,
+            saturation: saturation.min(SATURATION_MAX),
+            ..self
+        }
+    }
+
     pub fn clamped(self) -> Self {
         Self {
             tint_amount: self.tint_amount.min(TINT_MAX),
@@ -418,6 +447,27 @@ mod tests {
         assert_eq!(finish.tint_amount, TINT_MAX);
         assert_eq!(finish.saturation, SATURATION_MAX);
         assert_eq!(finish.grain, GRAIN_MAX);
+    }
+
+    #[test]
+    fn a_finish_adapts_to_light_mode_unless_it_has_milk_or_is_told_not_to() {
+        let plain = Finish::default();
+        assert_eq!(plain.shown(false), plain);
+        let light = plain.shown(true);
+        assert_eq!(light.milk, LIGHT_MILK);
+        assert_eq!(light.saturation, 170);
+        // Milk someone set is kept as it is, and so is a finish switched off adapting.
+        let milky = Finish { milk: 30, ..plain };
+        assert_eq!(milky.shown(true), milky);
+        let fixed = Finish {
+            adapt_light: false,
+            ..plain
+        };
+        assert_eq!(fixed.shown(true), fixed);
+        // Rules saved before the switch existed adapt.
+        let old: Finish = serde_json::from_str(r#"{"milk":0,"saturation":120}"#).unwrap();
+        assert!(old.adapt_light);
+        assert_eq!(old.shown(true).saturation, 200);
     }
 
     #[test]

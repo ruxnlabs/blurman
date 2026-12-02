@@ -83,6 +83,9 @@ enum Command {
         /// Lift what shows through toward milky white, keeping its color, 0 to 100. For apps in light mode.
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=mapping::MILK_MAX as i64))]
         milk: Option<u8>,
+        /// In Windows light mode, show the glass milky so a light app does not turn grey. On unless turned off; milk you set yourself is used as it is.
+        #[arg(long, value_enum)]
+        adapt_light: Option<OnOff>,
         /// How the app looks while you use it.
         #[arg(long, value_enum)]
         focus: Option<FocusLook>,
@@ -201,6 +204,7 @@ fn run_command(command: Command) -> Result<(), String> {
             grain,
             contrast,
             milk,
+            adapt_light,
             focus,
             only_titles,
             skip_titles,
@@ -242,6 +246,9 @@ fn run_command(command: Command) -> Result<(), String> {
             finish.grain = grain.unwrap_or(finish.grain);
             finish.contrast = contrast.unwrap_or(finish.contrast);
             finish.milk = milk.unwrap_or(finish.milk);
+            if let Some(adapt) = adapt_light {
+                finish.adapt_light = adapt == OnOff::On;
+            }
             rule.focus = focus.unwrap_or(rule.focus);
             // Given at all, the list replaces the old one. `--skip-title ""` clears it.
             let given = |titles: Vec<String>| -> Option<Vec<String>> {
@@ -341,12 +348,17 @@ fn run_command(command: Command) -> Result<(), String> {
         Command::Import { file, replace } => {
             let text = std::fs::read_to_string(&file)
                 .map_err(|err| format!("{}: {err}", file.display()))?;
-            let bundle: rules::Bundle = serde_json::from_str(&text)
+            // Nothing is changed for a file that is not an export, and --replace only starts
+            // over the lists the file has.
+            let imported = rules::parse_import(&text)
                 .map_err(|err| format!("{} is not a Blurman export: {err}", file.display()))?;
+            let bundle = imported.bundle;
             let mut store = rules::read()?;
             let mut settings = rules::settings_to_edit()?;
-            if replace {
+            if replace && imported.has_rules {
                 store.rules.clear();
+            }
+            if replace && imported.has_presets {
                 settings.presets.clear();
             }
             let (rule_count, preset_count) = (bundle.rules.len(), bundle.presets.len());

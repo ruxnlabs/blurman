@@ -74,9 +74,10 @@ const MILK_COLOR: &str = "Milk.Color";
 const TINT_COLOR: &str = "Tint.Color";
 const GRAIN_OPACITY: &str = "Grain.Opacity";
 
-/// The lightness milk lifts the glass toward. Just short of white, so the brightest colors
-/// keep a little of their hue instead of clipping to white.
-const MILK: Rgb = Rgb(0xf2, 0xf2, 0xf2);
+/// The lightness milk lifts the glass toward. Well short of white: a color can only be as strong
+/// as its lightness leaves room for, and at near-white everything behind a light app came out
+/// almost plain white. This far down the glass is one even, light sheet with clear colors in it.
+const MILK: Rgb = Rgb(0xd0, 0xd0, 0xd0);
 
 /// How long new glass takes to come into focus.
 const FADE_IN: Duration = Duration::from_millis(220);
@@ -329,6 +330,11 @@ impl GlassPane {
     /// Draw `look`. Frost uses the adjustable blur when this PC has it, and system acrylic
     /// otherwise. Acrylic always uses the milky system glass, colored with the tint.
     pub fn set_look(&mut self, session: &mut GlassSession, look: &Look) -> Result<(), String> {
+        // The finish as Windows' app mode has it: milky in light mode, unless the rule says not.
+        let look = &Look {
+            finish: look.finish.shown(!session.colors.dark),
+            ..*look
+        };
         let tint = session.tint_color(&look.finish);
         let frost_available =
             self.visuals.is_some() || (session.composition.is_some() && !self.frost_failed);

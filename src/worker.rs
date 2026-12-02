@@ -19,12 +19,12 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW,
-    KillTimer, PostMessageW, RegisterClassExW, SetTimer, TranslateMessage, CHILDID_SELF,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
-    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, GA_ROOT, MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetAncestor, GetMessageW, KillTimer, PostMessageW, RegisterClassExW, SetTimer,
+    TranslateMessage, CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, GA_ROOT, MSG, MSGFLT_ALLOW, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_HOTKEY,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_POPUP,
@@ -62,6 +62,9 @@ const CONDITIONS_MS: u32 = 2000;
 const CONDITION_HOLD: Duration = Duration::from_millis(1500);
 /// How far one press of More or Less see-through moves the rule.
 const GLASS_STEP: u8 = 5;
+/// How long a window that could not be frosted is left alone before it is tried again. An app
+/// that was busy starting, or not responding, is usually ready by then.
+const RETRY_REFUSED: Duration = Duration::from_secs(10);
 
 thread_local! {
     static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
@@ -168,8 +171,13 @@ struct Engine {
     passed_over: HashMap<isize, (u32, u64)>,
     /// Original styles remembered from an earlier run, keyed by HWND.
     prior: HashMap<isize, PersistedWindow>,
-    /// Windows that refused the effect, so they are not retried on every scan.
-    refused: HashMap<isize, (u32, u64)>,
+    /// Windows that refused the effect, as (pid, process start, when). They are not retried on
+    /// every scan, but they are tried again after [`RETRY_REFUSED`].
+    refused: HashMap<isize, (u32, u64, Instant)>,
+    /// Original styles of windows Blurman let go of while they were still open, as when one goes
+    /// fullscreen. An app can save its style while it is faded and write it back later, which
+    /// leaves Blurman's own layered bit on the window; this says the bit is ours, not the app's.
+    let_go: HashMap<isize, PersistedWindow>,
     persisted: Vec<PersistedWindow>,
     /// Latest state.json contents waiting out the coalesce window.
     pending_state: Option<Vec<PersistedWindow>>,
@@ -208,6 +216,7 @@ pub fn run(shared: Arc<Shared>) {
         }
     };
     SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
+    rules::clear_stale_temp_files();
     let engine = Engine::new(shared.clone());
     ENGINE.with(|slot| *slot.borrow_mut() = Some(engine));
     with_engine(Engine::reload);
@@ -307,6 +316,7 @@ impl Engine {
             passed_over: HashMap::new(),
             prior,
             refused: HashMap::new(),
+            let_go: HashMap::new(),
             persisted,
             pending_state: None,
             persist_armed: false,
@@ -427,6 +437,8 @@ impl Engine {
         }
 
         self.refused.retain(|hwnd, _| wanted_ids.contains(hwnd));
+        self.let_go
+            .retain(|_, saved| target::window_alive(saved.hwnd, saved.pid, saved.process_start));
         for (window, rule) in wanted {
             let reused = self.tracked.get(&window.hwnd).is_some_and(|tracked| {
                 tracked.pid != window.pid || tracked.process_start != window.process_start
@@ -438,13 +450,20 @@ impl Engine {
                 self.sync_existing(&window, &rule);
                 continue;
             }
-            if self.refused.get(&window.hwnd) == Some(&(window.pid, window.process_start)) {
+            let waiting = self
+                .refused
+                .get(&window.hwnd)
+                .is_some_and(|(pid, start, at)| {
+                    (*pid, *start) == (window.pid, window.process_start)
+                        && at.elapsed() < RETRY_REFUSED
+                });
+            if waiting {
                 continue;
             }
             let key = (window.hwnd, window.pid, window.process_start);
             if let Err(err) = self.attach(window, &rule) {
                 self.shared.set_status(err);
-                self.refused.insert(key.0, (key.1, key.2));
+                self.refused.insert(key.0, (key.1, key.2, Instant::now()));
             }
         }
         let now = Instant::now();
@@ -667,10 +686,19 @@ impl Engine {
             |saved: &PersistedWindow| saved.pid == pid && saved.process_start == process_start;
         let early = self.early.remove(&hwnd).map(|early| early.saved);
         let prior = self.prior.remove(&hwnd);
-        match early.filter(same).or(prior.filter(same)) {
-            Some(saved) => Ok(saved.saved_style()),
-            None => target::capture_style(target::hwnd_of(hwnd)),
+        let let_go = self.let_go.remove(&hwnd);
+        if let Some(saved) = early.filter(same).or(prior.filter(same)) {
+            return Ok(saved.saved_style());
         }
+        // The window as it is now. Only where that cannot be read does the style from the last
+        // time Blurman let go of it stand in: a layered bit with nothing set on it is the one
+        // Blurman added, written back by the app.
+        target::capture_style(target::hwnd_of(hwnd)).or_else(|err| {
+            let_go
+                .filter(same)
+                .map(|saved| saved.saved_style())
+                .ok_or(err)
+        })
     }
 
     /// Fade a window of a ruled app right away, before it is shown or titled, so it never
@@ -730,6 +758,7 @@ impl Engine {
         match event {
             EVENT_OBJECT_DESTROY => {
                 self.passed_over.remove(&key);
+                self.let_go.remove(&key);
                 if self.tracked.contains_key(&key) {
                     self.drop_tracked(key);
                     self.persist(false);
@@ -753,7 +782,10 @@ impl Engine {
                 if !self.tracked.contains_key(&key) =>
             {
                 if self.paused()
-                    || self.refused.contains_key(&key)
+                    || self
+                        .refused
+                        .get(&key)
+                        .is_some_and(|(_, _, at)| at.elapsed() < RETRY_REFUSED)
                     || !self.store.rules.iter().any(|rule| rule.enabled)
                 {
                     return;
@@ -1079,7 +1111,10 @@ impl Engine {
             let keys: Vec<isize> = self
                 .tracked
                 .iter()
-                .filter(|(_, tracked)| tracked.look.finish.tint_source != TintSource::Custom)
+                .filter(|(_, tracked)| {
+                    let finish = &tracked.look.finish;
+                    finish.tint_source != TintSource::Custom || finish.adapts()
+                })
                 .map(|(key, _)| *key)
                 .collect();
             for key in keys {
@@ -1166,13 +1201,18 @@ impl Engine {
 
     fn drop_tracked(&mut self, hwnd: isize) {
         if let Some(tracked) = self.tracked.remove(&hwnd) {
-            self.put_back(PersistedWindow::new(
+            let saved = PersistedWindow::new(
                 hwnd,
                 tracked.pid,
                 tracked.process_start,
                 tracked.process,
                 &tracked.saved,
-            ));
+            );
+            // Only a window that was plain before: one with its own alpha is read again.
+            if !tracked.saved.was_layered {
+                self.let_go.insert(hwnd, saved.clone());
+            }
+            self.put_back(saved);
             tracked.pane.close();
         }
     }
@@ -1396,7 +1436,7 @@ fn create_host() -> Result<HWND, String> {
         lpszClassName: host_class(),
         ..Default::default()
     };
-    unsafe {
+    let host = unsafe {
         RegisterClassExW(&class);
         CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -1413,7 +1453,16 @@ fn create_host() -> Result<HWND, String> {
             None,
         )
     }
-    .map_err(|err| format!("Could not create the Blurman host window: {err}"))
+    .map_err(|err| format!("Could not create the Blurman host window: {err}"))?;
+    // A Blurman run as administrator still hears `blurman pause` and a second launch from a
+    // normal terminal: Windows drops messages from a lower level unless they are let through.
+    // These only say "read your files again" or "show the window".
+    for message in [msg_reload(), msg_show(), msg_tweak(), msg_settings()] {
+        unsafe {
+            let _ = ChangeWindowMessageFilterEx(host, message, MSGFLT_ALLOW, None);
+        }
+    }
+    Ok(host)
 }
 
 /// Theme, accent, and power changes are sent straight here rather than posted. Post them back to

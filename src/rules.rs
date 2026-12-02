@@ -444,6 +444,16 @@ impl AutoPause {
     }
 }
 
+/// Whether `text` is a time typed to the end, like "9:30" or "22:00". "9:3" reads as a time
+/// too, but it is usually "9:30" still being typed, so the window waits for both minute digits.
+pub fn whole_clock(text: &str) -> bool {
+    parse_clock(text).is_some()
+        && text
+            .trim()
+            .split_once(':')
+            .is_some_and(|(_, minutes)| minutes.trim().len() == 2)
+}
+
 pub fn parse_clock(text: &str) -> Option<u16> {
     let (hours, minutes) = text.trim().split_once(':')?;
     let hours: u16 = hours.trim().parse().ok()?;
@@ -499,15 +509,16 @@ pub fn default_presets() -> Vec<Preset> {
         preset("Milky", 40, 60, BlurStyle::Acrylic, Finish::default()),
         // Dark parts of the backdrop turn a faded white app murky grey, so it looks see-through
         // instead of frosted. Milk lifts them to bright the way light acrylic does, keeping their
-        // color, so the app can show a little more glass without going grey.
+        // color, so the app can show a little more glass without going grey. Full milk leaves no
+        // smudges at all, and the stronger colors make up for how pale milk makes them.
         preset(
             "Light apps",
             35,
             90,
             BlurStyle::Frost,
             Finish {
-                milk: 85,
-                saturation: 135,
+                milk: 100,
+                saturation: 170,
                 grain: 8,
                 ..Finish::default()
             },
@@ -520,6 +531,14 @@ impl Settings {
         self.presets
             .iter()
             .find(|preset| preset.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The built-in presets this list lacks: ones deleted, and ones a newer Blurman added.
+    pub fn missing_presets(&self) -> Vec<Preset> {
+        default_presets()
+            .into_iter()
+            .filter(|preset| self.preset(&preset.name).is_none())
+            .collect()
     }
 
     /// Add a preset, or replace the one with the same name.
@@ -541,6 +560,31 @@ impl Settings {
 pub struct Bundle {
     pub rules: Vec<Rule>,
     pub presets: Vec<Preset>,
+}
+
+/// What `blurman import` reads: a bundle, and which of its two lists the file really has. Any
+/// JSON object parses as an empty bundle, so a file with neither list is refused: it is some
+/// other file, and `--replace` would delete everything for it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Imported {
+    pub bundle: Bundle,
+    pub has_rules: bool,
+    pub has_presets: bool,
+}
+
+pub fn parse_import(text: &str) -> Result<Imported, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    let has = |key: &str| value.get(key).is_some_and(|list| list.is_array());
+    let (has_rules, has_presets) = (has("rules"), has("presets"));
+    if !has_rules && !has_presets {
+        return Err("it has no rules or presets".into());
+    }
+    let bundle = serde_json::from_value(value).map_err(|err| err.to_string())?;
+    Ok(Imported {
+        bundle,
+        has_rules,
+        has_presets,
+    })
 }
 
 pub fn load_settings() -> Settings {
@@ -756,6 +800,26 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     }
 }
 
+/// Remove temp files a save left behind when Blurman was ended in the middle of one, as Windows
+/// does at shutdown. Only old ones: another Blurman may be saving right now.
+pub fn clear_stale_temp_files() {
+    let Ok(entries) = fs::read_dir(app_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|data| data.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(60));
+        if old && path.extension().is_some_and(|ext| ext == "tmp") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub fn new_rule(process: &str, look: Look) -> Rule {
     Rule {
         process: mapping::normalize_process(process),
@@ -778,6 +842,38 @@ mod tests {
             style,
             finish: Finish::default(),
         }
+    }
+
+    #[test]
+    fn an_import_needs_rules_or_presets() {
+        // settings.json, or any other JSON object, is not an export.
+        assert!(parse_import(r#"{"close_to_tray":true}"#).is_err());
+        assert!(parse_import("[]").is_err());
+        let only_rules = parse_import(r#"{"rules":[]}"#).unwrap();
+        assert!(only_rules.has_rules && !only_rules.has_presets);
+        let both = parse_import(r#"{"rules":[],"presets":[]}"#).unwrap();
+        assert!(both.has_rules && both.has_presets);
+    }
+
+    #[test]
+    fn a_time_is_whole_once_both_minute_digits_are_typed() {
+        assert!(whole_clock("22:00"));
+        assert!(whole_clock(" 9:30 "));
+        assert!(!whole_clock("9:3"));
+        assert!(!whole_clock("22:"));
+        assert!(!whole_clock("25:00"));
+    }
+
+    #[test]
+    fn missing_presets_are_the_built_ins_not_in_the_list() {
+        let mut settings = Settings::default();
+        assert!(settings.missing_presets().is_empty());
+        settings
+            .presets
+            .retain(|preset| preset.name != "Light apps");
+        let missing = settings.missing_presets();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].name, "Light apps");
     }
 
     #[test]

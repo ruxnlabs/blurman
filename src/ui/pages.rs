@@ -29,6 +29,11 @@ impl MainWindow {
                                     .horizontal_alignment(HorizontalAlignment::Center),
                                 caption("Open an app on the Apps page and use Save as preset.")
                                     .horizontal_alignment(HorizontalAlignment::Center),
+                                Button::new()
+                                    .content("Add the built-in presets back")
+                                    .horizontal_alignment(HorizontalAlignment::Center)
+                                    .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
+                                    .on_click(context.message(Message::RestorePresets)),
                             )),
                     ),
                 )),
@@ -125,11 +130,33 @@ impl MainWindow {
                     .into()
             })
             .collect::<Vec<View>>();
+        let mut parts: Vec<View> = vec![header.into(), section("Your presets", rows)];
+        // Built-in presets that were deleted, or that a newer Blurman added since this list
+        // was first made.
+        let missing = self.settings.missing_presets();
+        if !missing.is_empty() {
+            let names = missing
+                .iter()
+                .map(|preset| preset.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(section(
+                "Built-in presets",
+                vec![row(
+                    "Add the built-in presets back",
+                    &format!("Not in your list: {names}. Your own presets stay as they are."),
+                    Button::new()
+                        .content("Add them")
+                        .automation_name("Add the built-in presets back")
+                        .on_click(context.message(Message::RestorePresets)),
+                )],
+            ));
+        }
         page_frame(
             StackPanel::new()
                 .spacing(22.0)
                 .max_width(1000.0)
-                .children((header, section("Your presets", rows))),
+                .children(parts),
         )
     }
 
@@ -241,7 +268,7 @@ impl MainWindow {
             .children((
                 TextBox::new()
                     .width(90.0)
-                    .text(auto.from.clone())
+                    .text(self.from_draft.clone().unwrap_or_else(|| auto.from.clone()))
                     .placeholder_text("22:00")
                     .automation_name("From")
                     .on_text_changed(context.callback(Message::From)),
@@ -250,11 +277,28 @@ impl MainWindow {
                     .vertical_alignment(VerticalAlignment::Center),
                 TextBox::new()
                     .width(90.0)
-                    .text(auto.until.clone())
+                    .text(
+                        self.until_draft
+                            .clone()
+                            .unwrap_or_else(|| auto.until.clone()),
+                    )
                     .placeholder_text("07:00")
                     .automation_name("Until")
                     .on_text_changed(context.callback(Message::Until)),
             ));
+        // A time still being typed is not saved yet: say what a whole one looks like.
+        let typing = self.from_draft.is_some() || self.until_draft.is_some();
+        let times: View = if typing {
+            StackPanel::new()
+                .children((
+                    times,
+                    warning("Type a time like 22:00. Until then the last one is kept.")
+                        .margin(Thickness::new(0.0, 6.0, 0.0, 0.0)),
+                ))
+                .into()
+        } else {
+            times.into()
+        };
         page_frame(StackPanel::new().spacing(22.0).max_width(1000.0).children((
             page_header(
                 "Auto-pause",
@@ -277,7 +321,7 @@ impl MainWindow {
                     row_with(
                         "Every day between",
                         "Times are 24-hour. A span past midnight, like 22:00 to 07:00, works.",
-                        times.into(),
+                        times,
                         switch(auto.schedule, "Every day between these times", context.callback(Message::Schedule)),
                     ),
                 ],
