@@ -1679,7 +1679,9 @@ impl Render for Shell {
 impl Shell {
     /// The title bar over the page: the page's name, a strip that moves the window, the page's
     /// tools (the Apps page's search and Pick a window), and the caption buttons flush in the
-    /// corner (Windows' hit-test areas, so Snap Layouts work).
+    /// corner (Windows' hit-test areas, so Snap Layouts work). Those areas occlude: the root
+    /// tracks the focus, and a press it takes for the focus never reaches Windows, which then
+    /// neither moves the window nor minimizes or maximizes it.
     fn main_bar(&self, maximized: bool, on: &On, p: &Palette, cx: &mut Context<Self>) -> Div {
         let title = self.page.title();
         drive::text(title);
@@ -1701,7 +1703,7 @@ impl Shell {
                     .whitespace_nowrap()
                     .child(title),
             )
-            .child(div().flex_1().min_w(px(24.0)).h_full().window_control_area(WindowControlArea::Drag));
+            .child(div().flex_1().min_w(px(24.0)).h_full().window_control_area(WindowControlArea::Drag).occlude());
         if self.page == Page::Apps {
             bar = bar.child(
                 div()
@@ -1775,6 +1777,7 @@ impl Shell {
                     .items_center()
                     .gap(px(8.0))
                     .window_control_area(WindowControlArea::Drag)
+                    .occlude()
                     .child(img(self.app_icon.clone()).size(px(16.0)).flex_shrink_0())
                     .child(
                         div()
@@ -2143,6 +2146,7 @@ fn caption_buttons(maximized: bool, p: &Palette) -> Div {
             .text_size(px(10.0))
             .text_color(p.subtext)
             .window_control_area(area)
+            .occlude()
             .child(sign)
     };
     let (hover, fg) = (p.hover_bg, p.text);
