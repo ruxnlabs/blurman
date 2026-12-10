@@ -85,6 +85,20 @@ pub fn page_header(title: &str, words: &str, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+/// A small uppercase label over a card or a grid (Shellman's group label).
+pub fn label(text: &str, p: &Palette) -> AnyElement {
+    drive::text(text);
+    div()
+        .px(px(12.0))
+        .pt(px(4.0))
+        .mb(px(-8.0))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.muted)
+        .child(text.to_uppercase())
+        .into_any_element()
+}
+
 /// The rows of a page, gathered into cards: a heading starts a new card.
 pub struct Cards<'a> {
     p: &'a Palette,

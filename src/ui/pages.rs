@@ -17,7 +17,7 @@ impl Shell {
     pub(super) fn presets_page(&self, on: &On, p: &Palette) -> AnyElement {
         let mut cards = Cards::new(
             "Presets",
-            "Saved looks you can put on any app. Save one from an app's Look tab.",
+            "Saved looks you can put on any app. Save one with Save as preset on an app's glass.",
             p,
         );
         if self.settings.presets.is_empty() {
@@ -49,70 +49,103 @@ impl Shell {
             .selected
             .clone()
             .filter(|process| self.store.rule(process).is_some());
-        cards.heading("Your presets");
-        for (index, preset) in self.settings.presets.iter().enumerate() {
-            let mut buttons = Vec::new();
-            if let Some(process) = &target {
-                buttons.push(ui::button(
-                    &format!("use-{index}"),
-                    &format!("Use on {process}"),
-                    BtnKind::Secondary,
-                    true,
-                    p,
-                    on.click(Message::ApplyPreset(index)),
-                ));
-            }
-            buttons.push(ui::button_named(
-                &format!("rename-{index}"),
-                "Rename…",
-                &format!("Rename {}", preset.name),
-                BtnKind::Secondary,
-                true,
-                p,
-                on.click(Message::AskName(Naming::Rename(index))),
-            ));
-            buttons.push(ui::button_named(
-                &format!("delete-{index}"),
-                "Delete…",
-                &format!("Delete {}", preset.name),
-                BtnKind::Secondary,
-                true,
-                p,
-                on.click(Message::AskDeletePreset(index)),
-            ));
+        let column = (self.content_width - 2.0 * widgets::PAGE_PAD).min(widgets::PAGE_WIDTH);
+        let cols: u16 = if column >= 700.0 { 3 } else if column >= 440.0 { 2 } else { 1 };
+        const GAP: f32 = 12.0;
+        let thumb_w = ((column - GAP * (cols as f32 - 1.0)) / cols as f32 - 18.0).floor();
+        let thumb_h = (thumb_w * 0.56).floor();
+        let target_name = target.as_ref().map(|process| self.display_name(process));
+        let hover = p.hover_bg;
+        let tiles = self.settings.presets.iter().enumerate().map(|(index, preset)| {
             drive::text(&preset.name);
             let summary = preset_summary(&preset.look);
             drive::text(&summary);
-            let first = index == 0;
-            cards.add(
+            let in_use = self.store.rules.iter().filter(|rule| rule.look == preset.look).count();
+            let icon = |id: String, code: char, name: String, message: Message| {
+                let press = drive::pressable(&name, true, on.click(message));
                 div()
-                    .w_full()
-                    .py(px(12.0))
-                    .when(!first, |d| d.border_t_1().border_color(p.border))
+                    .id(gpui::SharedString::from(id))
+                    .size(px(30.0))
+                    .rounded(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(14.0))
-                    .child(swatch(&preset.look, p))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(preset.name.clone()),
-                            )
-                            .child(ui::caption(&summary, p)),
-                    )
-                    .child(div().flex_shrink_0().flex().items_center().gap(px(8.0)).children(buttons))
-                    .into_any_element(),
-            );
-        }
+                    .justify_center()
+                    .text_color(p.subtext)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |e, w, cx| press(e, w, cx))
+                    .child(widgets::glyph(code, 13.0))
+            };
+            div()
+                .min_w_0()
+                .rounded(px(12.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .flex()
+                .flex_col()
+                .child(div().p(px(8.0)).pb(px(0.0)).child(super::preview::preview(&preset.look, self.dark(), thumb_w, thumb_h, p)))
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .pt(px(12.0))
+                        .pb(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.text)
+                                                        .child(preset.name.clone()),
+                                                )
+                                                .when(in_use > 0, |d| {
+                                                    d.child(widgets::tag(
+                                                        &if in_use == 1 { "1 app".to_string() } else { format!("{in_use} apps") },
+                                                        p,
+                                                    ))
+                                                }),
+                                        )
+                                        .child(div().text_size(px(12.0)).line_height(px(17.0)).text_color(p.subtext).child(summary)),
+                                )
+                                .child(icon(format!("rename-{index}"), '\u{E70F}', format!("Rename {}", preset.name), Message::AskName(Naming::Rename(index))))
+                                .child(icon(format!("delete-{index}"), '\u{E74D}', format!("Delete {}", preset.name), Message::DeletePreset(index))),
+                        )
+                        .when_some(target_name.clone(), |d, name| {
+                            d.child(ui::button_named(
+                                &format!("use-{index}"),
+                                &format!("Use on {name}"),
+                                &format!("Use {} on the picked app", preset.name),
+                                BtnKind::Secondary,
+                                true,
+                                p,
+                                on.click(Message::ApplyPreset(index)),
+                            ))
+                        }),
+                )
+                .into_any_element()
+        });
+        cards.between(widgets::label(&format!("Your presets · {}", self.settings.presets.len()), p));
+        cards.between(div().grid().grid_cols(cols).gap(px(GAP)).children(tiles).into_any_element());
         // Built-in presets that were deleted, or that a newer Blurman added since this list was
         // first made.
         let missing = self.settings.missing_presets();
@@ -414,6 +447,32 @@ impl Shell {
             )),
         );
         cards.row(
+            "Back up",
+            "Save every rule and preset to a file, to keep or to move to another PC.",
+            Some(widgets::glyph_button(
+                "export",
+                '\u{E74E}',
+                "Back up…",
+                BtnKind::Secondary,
+                true,
+                p,
+                on.click(Message::Export),
+            )),
+        );
+        cards.row(
+            "Restore",
+            "Add the rules and presets from a back-up. One with the same name is replaced.",
+            Some(widgets::glyph_button(
+                "import",
+                '\u{E8B5}',
+                "Restore…",
+                BtnKind::Secondary,
+                true,
+                p,
+                on.click(Message::Import),
+            )),
+        );
+        cards.row(
             "Delete every rule",
             "Every app goes back to normal. Presets and settings stay. Blurman asks first.",
             Some(ui::button(
@@ -500,39 +559,3 @@ fn preset_summary(look: &Look) -> String {
     parts.join(", ")
 }
 
-/// A tile in a preset's color: a sample red through its saturation, milk and tint, and lighter
-/// on one side the more it shows through. Theme and accent tints show what they are right now.
-fn swatch(look: &Look, p: &Palette) -> AnyElement {
-    let finish = &look.finish;
-    let tint = crate::glass::tint_now(finish);
-    let base = [170.0f32, 60.0, 80.0];
-    let grey = (base[0] + base[1] + base[2]) / 3.0;
-    let saturation = finish.saturation as f32 / 100.0;
-    let milk = finish.milk as f32 / 100.0 * 0.6;
-    let amount = match look.style {
-        BlurStyle::Acrylic => 0.55,
-        BlurStyle::Frost => finish.tint_amount as f32 / 100.0,
-    };
-    let channel = |index: usize, tint: u8| {
-        let saturated = (grey + (base[index] - grey) * saturation).clamp(0.0, 255.0);
-        let milky = saturated + (242.0 - saturated) * milk;
-        (milky + (tint as f32 - milky) * amount).round().clamp(0.0, 255.0) as u8
-    };
-    let color = mapping::Rgb(channel(0, tint.0), channel(1, tint.1), channel(2, tint.2));
-    let glass = look.transparency as f32 * 1.4 * 0.25 / 255.0;
-    div()
-        .size(px(44.0))
-        .flex_shrink_0()
-        .rounded(px(10.0))
-        .overflow_hidden()
-        .border_1()
-        .border_color(p.border)
-        .bg(super::window::rgb(color))
-        .child(
-            div()
-                .w(px(22.0))
-                .h_full()
-                .bg(gpui::Rgba { r: 1.0, g: 1.0, b: 1.0, a: glass }),
-        )
-        .into_any_element()
-}

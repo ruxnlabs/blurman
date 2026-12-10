@@ -9,6 +9,7 @@
 //! never closed: it hides, and comes back from the icon.
 
 mod apps;
+mod home;
 mod pages;
 mod preview;
 mod tray;

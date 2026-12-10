@@ -196,7 +196,8 @@ pub fn preview(look: &Look, dark: bool, width: f32, height: f32, p: &Palette) ->
         .bg(rgba(desk, 1.0))
         .child(desktop)
         .child(pane)
-        .child(
+        // Only the editor's big one says what it is; a gallery of them does not need to.
+        .when(width >= 320.0, |d| d.child(
             div()
                 .absolute()
                 .left(px(8.0))
@@ -208,7 +209,7 @@ pub fn preview(look: &Look, dark: bool, width: f32, height: f32, p: &Palette) ->
                 .text_size(px(11.0))
                 .text_color(p.text)
                 .child("Preview"),
-        )
+        ))
         .into_any_element()
 }
 
