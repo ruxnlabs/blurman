@@ -11,8 +11,8 @@ manage. Bump the version in `Cargo.toml` first: the Store takes only a higher ve
 1. **Packages:** upload the `.msix`.
 2. **Store listing:**
    - Description: the opening of the README, and the feature list if you like.
-   - Screenshots: `docs/app.png`, `docs/frosted.png`, `docs/finish.png`, `docs/behavior.png`,
-     `docs/presets.png`, and `docs/settings.png`.
+   - Screenshots, in this order: `docs/frosted.png`, `docs/depth.png`, `docs/home.png`,
+     `docs/app.png`, `docs/presets.png`, and `docs/settings.png`.
    - Privacy policy URL: `https://github.com/ruxnlabs/blurman#privacy-policy`
    - Website: `https://github.com/ruxnlabs/blurman`
 3. **Properties:** category Personalization, or Utilities & tools.
@@ -25,8 +25,9 @@ manage. Bump the version in `Cargo.toml` first: the Store takes only a higher ve
 
 > Blurman puts frosted glass behind desktop apps the user chooses. For each chosen app it makes the
 > app's window partly see-through with SetLayeredWindowAttributes and places a borderless window of
-> its own, with a blurred composition backdrop, directly behind it. It never injects code into
-> other processes, and every change is undone when Blurman pauses or exits.
+> its own, with a blurred composition backdrop, directly behind it. With Depth of field on, it also
+> places click-through blurred windows of its own under the windows behind the one in use. It never
+> injects code into other processes, and every change is undone when Blurman pauses or exits.
 >
 > runFullTrust is needed because Blurman watches and restyles other apps' top-level windows
 > (SetWinEventHook, SetWindowLongPtr, SetLayeredWindowAttributes) and registers global keyboard
@@ -39,8 +40,9 @@ manage. Bump the version in `Cargo.toml` first: the Store takes only a higher ve
 >
 > Blurman collects no data and makes no network requests; updates come from the Store.
 >
-> To test: open Notepad, then Blurman. Pick Notepad.exe in the list and click "Frost Notepad.exe".
-> The sliders on the right change its glass as they move. Closing Blurman puts Notepad back.
+> To test: open Notepad, then Blurman. On Home, click Frost next to Notepad. On the Apps page, the
+> sliders change its glass as they move. Turn on "Blur the windows behind" on Home to try Depth of
+> field. Closing Blurman puts Notepad back.
 
 ## What differs in the Store version
 
