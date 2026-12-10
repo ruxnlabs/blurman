@@ -129,6 +129,10 @@ pub(super) enum Message {
     Undo,
     /// The app search, from Ctrl+K or Ctrl+F.
     FocusSearch,
+    /// Depth of field on or off, and its blur and dim.
+    Depth(bool),
+    DepthBlur(i32),
+    DepthDim(i32),
     Export,
     Import,
     /// A back-up file was written, or could not be.
@@ -852,6 +856,18 @@ impl Shell {
                 self.settings.close_to_tray = on;
                 self.save_settings(window, cx);
             }
+            Message::Depth(on) => {
+                self.settings.depth.on = on;
+                self.save_settings(window, cx);
+            }
+            Message::DepthBlur(value) => {
+                self.settings.depth.blur = value.clamp(mapping::BLUR_MIN as i32, DEPTH_BLUR_MAX as i32) as u8;
+                self.save_settings(window, cx);
+            }
+            Message::DepthDim(value) => {
+                self.settings.depth.dim = value.clamp(0, rules::DEPTH_DIM_MAX as i32) as u8;
+                self.save_settings(window, cx);
+            }
             Message::OpenStore => crate::system::open(crate::package::STORE_URL),
             Message::OpenSource => crate::system::open("https://github.com/ruxnlabs/blurman"),
             Message::OpenFolder => {
@@ -1141,6 +1157,7 @@ impl Shell {
             Item::action("open", "Open Blurman"),
             Item::action("pause", if self.store.paused { "Resume" } else { "Pause all" }),
             Item::action("front", "Frost or unfrost the last app"),
+            Item::checked("depth".to_string(), "Depth of field", self.settings.depth.on),
         ];
         if !self.store.rules.is_empty() {
             items.push(Item::Submenu(
@@ -1180,6 +1197,7 @@ impl Shell {
             "open" => self.show(window, cx),
             "pause" => self.update(Message::TogglePause, window, cx),
             "front" => self.frost_last_app(window, cx),
+            "depth" => self.update(Message::Depth(!self.settings.depth.on), window, cx),
             "exit" => self.exit(window, cx),
             other => {
                 if let Some(process) = other.strip_prefix("rule:") {
@@ -2051,6 +2069,10 @@ impl Shell {
         }
     }
 }
+
+/// Past this, each layer of depth of field blurs so much that the second one adds nothing you
+/// can see.
+pub(super) const DEPTH_BLUR_MAX: u8 = 60;
 
 /// A short message at the bottom of the window, and what Undo would put back.
 pub(super) struct Toast {

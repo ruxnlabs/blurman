@@ -169,6 +169,22 @@ fn visible_windows() -> Vec<LiveWindow> {
     found
 }
 
+/// The app windows on screen, front to back, as depth of field stacks them: no minimized,
+/// cloaked or always-on-top windows (those stay above its glass), and Blurman's own window too.
+/// Cheaper than [`visible_windows`]: no process names.
+pub(crate) fn stacked_windows() -> Vec<LiveWindow> {
+    let mut found: Vec<LiveWindow> = Vec::new();
+    unsafe {
+        let param = LPARAM(&mut found as *mut Vec<LiveWindow> as isize);
+        let _ = EnumWindows(Some(enum_proc), param);
+    }
+    found.retain(|window| {
+        let hwnd = hwnd_of(window.hwnd);
+        !window.cloaked && !is_minimized(hwnd) && !is_topmost(hwnd)
+    });
+    found
+}
+
 /// Fill start time and elevation for the processes already in `windows`. One open per process.
 fn enrich(windows: &mut [LiveWindow], start: bool, elevated: bool) {
     if windows.is_empty() || (!start && !elevated) {

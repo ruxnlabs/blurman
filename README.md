@@ -28,6 +28,7 @@ The window has a sidebar with five pages, and what Blurman is doing right now, w
 - Rules are saved per app and come back on every new window of that app. New windows are faded the moment the app creates them, so they never appear solid first.
 - The Blurman window sits on glass of its own: **Frosted Glass**, a **Subtle** tint of the desktop, or **Solid**, picked in **Settings**. Made narrow, it shows the app list or the picked app, one at a time.
 - **Settings** also picks the theme (light, dark, or whatever Windows is set to) and the accent: **Blue**, **Mauve**, or **Lavender**. A **compact sidebar** shows only icons.
+- **Depth of field** blurs the windows behind the one you use, more the further back they are, and brings a window into focus with a short animation when you click it. Turn it on from Home or the tray menu; **Blur** and **Dim** set how soft and how dark each layer back gets. Clicks go through to the windows behind as usual.
 - **Pause all** puts every app back without deleting rules. Deleting a rule, or every rule from Settings, asks first.
 - **Auto-pause** does the same on its own while battery saver is on, during Do not disturb or presentation mode, or between two times of day, and frosts the apps again when that ends.
 - **Shortcuts** work from any app, even while Blurman is in the tray. Click one to change it, then press the new keys.
@@ -75,7 +76,7 @@ The app is `target\release\blurman.exe`, one file you can move anywhere; there i
 
 Run the tests with `cargo test`. `packaging\msix\build.ps1` builds the Microsoft Store package; see [packaging/msix/STORE.md](packaging/msix/STORE.md).
 
-Debug builds can open straight onto a screen, which helps when checking the window: set `BLURMAN_UI_PAGE` to a page name (`presets`, `shortcuts`, `auto-pause`, `settings`), `BLURMAN_UI_SELECT` to an app like `notepad.exe`, and `BLURMAN_UI_TAB` to `finish` or `behavior`. For screenshots, `BLURMAN_UI_REDACT=1` blanks out window titles, `BLURMAN_UI_DRY=1` shows rules without touching any window, `BLURMAN_UI_SHOW` lists only the open apps it names (like `chrome.exe,claude.exe`), and `BLURMAN_UI_STORE=1` shows Settings as the Store version has it, and `BLURMAN_UI_AT=x,y` opens the window at that point without taking the focus. Use them with a `BLURMAN_PROFILE`, as the README pictures were taken.
+Debug builds can open straight onto a screen, which helps when checking the window: set `BLURMAN_UI_PAGE` to a page name (`presets`, `shortcuts`, `auto-pause`, `settings`), `BLURMAN_UI_SELECT` to an app like `notepad.exe`, and `BLURMAN_UI_TAB` to `finish` or `behavior`. For screenshots, `BLURMAN_UI_REDACT=1` blanks out window titles, `BLURMAN_UI_DRY=1` shows rules without touching any window, `BLURMAN_UI_SHOW` lists only the open apps it names (like `chrome.exe,explorer.exe`), and `BLURMAN_UI_STORE=1` shows Settings as the Store version has it, and `BLURMAN_UI_AT=x,y` opens the window at that point without taking the focus. Use them with a `BLURMAN_PROFILE`, as the README pictures were taken.
 
 ## Use
 

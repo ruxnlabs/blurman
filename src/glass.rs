@@ -302,7 +302,7 @@ impl GlassSession {
 
 struct Visuals {
     _target: DesktopWindowTarget,
-    _root: ContainerVisual,
+    root: ContainerVisual,
     brush: CompositionEffectBrush,
 }
 
@@ -521,6 +521,76 @@ impl GlassPane {
                 && rect == bounds
                 && IsWindowVisible(self.hwnd).as_bool()
                 && GetWindow(target, GW_HWNDNEXT).ok() == Some(self.hwnd)
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// The pane's own window, while it is on screen.
+    pub fn shown(&self) -> Option<HWND> {
+        self.topmost.is_some().then_some(self.hwnd)
+    }
+
+    /// Make this a pane that sits in front of apps (depth of field): clicks go through it to
+    /// whatever is under it, in any process, and its corners stay square. HTTRANSPARENT only
+    /// passes a click to windows of the same thread; a layered window with WS_EX_TRANSPARENT is
+    /// skipped by hit-testing altogether.
+    pub fn in_front(&mut self) {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
+            LWA_ALPHA, WS_EX_LAYERED,
+        };
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let square = DWMWCP_DONOTROUND.0;
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &square as *const i32 as *const std::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        self.corner = Some(DWMWCP_DONOTROUND.0);
+    }
+
+    /// Put the pane at `bounds`, directly beneath `insert`, in the normal band. Like
+    /// [`GlassPane::place_under`], but the corners stay as [`GlassPane::in_front`] set them.
+    pub fn place_flat(&mut self, insert: HWND, bounds: RECT) -> bool {
+        let moved = self.topmost != Some(false) || !self.sits_under(insert, bounds);
+        if moved {
+            let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+            let band = (self.topmost == Some(true)).then_some(HWND_NOTOPMOST);
+            let mut flags = SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOOWNERZORDER;
+            if !visible {
+                flags |= SWP_SHOWWINDOW;
+            }
+            Self::commit_pos(
+                self.hwnd,
+                insert,
+                bounds.left,
+                bounds.top,
+                (bounds.right - bounds.left).max(1),
+                (bounds.bottom - bounds.top).max(1),
+                flags,
+                band,
+            );
+            self.topmost = Some(false);
+        }
+        self.placed = Some(bounds);
+        moved
+    }
+
+    /// Fade the pane in from clear, as a camera pulls focus: what is under it goes soft over
+    /// `duration` instead of all at once.
+    pub fn pull_focus(&self, duration: Duration) {
+        if let Some(visuals) = &self.visuals {
+            let _ = fade_opacity(&visuals.root, duration);
         }
     }
 
@@ -799,9 +869,23 @@ fn attach_frost(
     target.SetRoot(&root)?;
     Ok(Visuals {
         _target: target,
-        _root: root,
+        root,
         brush,
     })
+}
+
+/// Ease a visual from clear to solid.
+fn fade_opacity(visual: &ContainerVisual, duration: Duration) -> windows::core::Result<()> {
+    let compositor = visual.Compositor()?;
+    let ease = compositor
+        .CreateCubicBezierEasingFunction(Vector2 { X: 0.3, Y: 0.0 }, Vector2 { X: 0.2, Y: 1.0 })?;
+    let animation = compositor.CreateScalarKeyFrameAnimation()?;
+    animation.InsertKeyFrame(0.0, 0.0)?;
+    animation.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+    animation.SetDuration(TimeSpan {
+        Duration: duration.as_nanos() as i64 / 100,
+    })?;
+    visual.StartAnimation(&HSTRING::from("Opacity"), &animation)
 }
 
 /// Ease the blur from a quarter of its radius to all of it.
