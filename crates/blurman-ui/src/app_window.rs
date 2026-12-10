@@ -137,9 +137,9 @@ pub fn page_title(text: &str, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// A card of rows, with a heading at its top if it has one.
+/// A card of rows, with a small uppercase label above it if it has one (Shellman's groups).
 pub fn section(heading: Option<&str>, rows: Vec<AnyElement>, p: &Palette) -> AnyElement {
-    let mut card = div()
+    let card = div()
         .w_full()
         .min_w_0()
         .rounded(px(12.0))
@@ -149,12 +149,14 @@ pub fn section(heading: Option<&str>, rows: Vec<AnyElement>, p: &Palette) -> Any
         .px(px(16.0))
         .py(px(6.0))
         .flex()
-        .flex_col();
+        .flex_col()
+        .children(rows);
+    let mut group = div().w_full().min_w_0().flex().flex_col();
     if let Some(h) = heading {
         drive::text(h);
-        card = card.child(
+        group = group.child(
             div()
-                .pt(px(8.0))
+                .px(px(12.0))
                 .pb(px(6.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -162,7 +164,7 @@ pub fn section(heading: Option<&str>, rows: Vec<AnyElement>, p: &Palette) -> Any
                 .child(h.to_uppercase()),
         );
     }
-    card.children(rows).into_any_element()
+    group.child(card).into_any_element()
 }
 
 /// A setting row: a title and the words under it on the left, something on the right. `first`:

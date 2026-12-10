@@ -1,7 +1,7 @@
 //! The Apps page: every app in one list (frosted first, then switched off, then the rest of what
 //! is open), and the picked app's glass: a live preview, then Look, Finish and Behavior.
 
-use super::widgets::{self, glyph, Cards, Tone};
+use super::widgets::{self, glyph, Cards, Tone, PAGE_PAD};
 use super::window::{Entry, Message, Naming, On, Shell, Tab, FOCUSES, TINTS};
 use crate::mapping::{self, BlurStyle, TintSource};
 use crate::rules::Rule;
@@ -17,12 +17,17 @@ use gpui::{
 use std::sync::atomic::Ordering;
 
 /// The app list's width beside the editor.
-const LIST_WIDTH: f32 = 340.0;
-/// The widest the editor gets.
-const EDITOR_WIDTH: f32 = 760.0;
+const LIST_WIDTH: f32 = 320.0;
+/// The editor's column, centred in the space beside the list (Shellman's page column).
+const EDITOR_WIDTH: f32 = 820.0;
 const SLIDER_WIDTH: f32 = 200.0;
+/// The preview in the editor's hero card.
+const PREVIEW_SIZE: (f32, f32) = (340.0, 190.0);
 
 impl Shell {
+    /// The app list in a pane of its own down the left, and the picked app's editor in a column
+    /// beside it; a narrow window shows one at a time. Search and Pick a window are in the title
+    /// bar.
     pub(super) fn apps_page(
         &mut self,
         one_pane: bool,
@@ -31,45 +36,19 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let header = div()
-            .flex()
-            .items_end()
-            .justify_between()
-            .gap(px(16.0))
-            .child(div().flex_1().min_w_0().child(widgets::page_header(
-                "Apps",
-                "Frosted apps first, then the ones you switched off, then everything else that is open.",
-                p,
-            )))
-            .child(
+        let editor_pane = |content: AnyElement| {
+            div().id("editor").size_full().overflow_y_scroll().child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .flex_shrink_0()
-                    .child(widgets::field(&self.inputs.search, "Search apps", 220.0, p, cx))
-                    .child(widgets::glyph_button(
-                        "pick-window",
-                        '\u{E7C9}',
-                        "Pick a window",
-                        BtnKind::Secondary,
-                        true,
-                        p,
-                        on.click(Message::PickWindow),
-                    )),
-            );
-
-        // The list and the editor scroll on their own, so an app picked far down the list still
-        // has its sliders in view.
-        let scroll = |id: &'static str, content: AnyElement| {
-            div()
-                .id(id)
-                .h_full()
-                .overflow_y_scroll()
-                .child(div().pb(px(28.0)).child(content))
+                    .w_full()
+                    .max_w(px(EDITOR_WIDTH + 2.0 * PAGE_PAD))
+                    .mx_auto()
+                    .px(px(PAGE_PAD))
+                    .pt(px(20.0))
+                    .pb(px(36.0))
+                    .child(content),
+            )
         };
-        let panes = if one_pane {
-            // A narrow window shows one at a time: the list, or the picked app with a way back.
+        if one_pane {
             if self.selected.is_some() {
                 let back = widgets::glyph_button(
                     "back",
@@ -81,58 +60,38 @@ impl Shell {
                     on.click(Message::Back),
                 );
                 let editor = self.editor(on, p, cx);
-                div().flex_1().min_h_0().child(
-                    scroll(
-                        "editor",
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .pr(px(12.0))
-                            .child(div().flex().child(back))
-                            .child(editor)
-                            .into_any_element(),
-                    )
-                    .w_full(),
+                return editor_pane(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(div().flex().child(back))
+                        .child(editor)
+                        .into_any_element(),
                 )
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scroll("list", self.app_list(on, p)).w_full())
+                .into_any_element();
             }
-        } else {
-            let editor = self.editor(on, p, cx);
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .gap(px(24.0))
-                .child(
-                    scroll("list", self.app_list(on, p))
-                        .w(px(LIST_WIDTH))
-                        .flex_shrink_0(),
-                )
-                .child(
-                    scroll("editor", div().pr(px(12.0)).child(editor).into_any_element())
-                        .flex_1()
-                        .min_w_0(),
-                )
-        };
+            return self.app_list(on, p).into_any_element();
+        }
+        let editor = self.editor(on, p, cx);
         div()
             .size_full()
-            .px(px(28.0))
-            .pt(px(18.0))
             .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(header)
-            .child(panes)
+            .child(
+                div()
+                    .w(px(LIST_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(p.border)
+                    .child(self.app_list(on, p)),
+            )
+            .child(div().flex_1().min_w_0().h_full().child(editor_pane(editor)))
             .into_any_element()
     }
 
-    /// The apps, in a card: a heading over each part that has any.
-    fn app_list(&self, on: &On, p: &Palette) -> AnyElement {
+    /// The apps, under a small label for each part that has any.
+    fn app_list(&self, on: &On, p: &Palette) -> gpui::Stateful<gpui::Div> {
         let lists = self.entries();
         let mut parts: Vec<AnyElement> = Vec::new();
         for (label, entries) in ["Frosted", "Switched off", "Open now"].into_iter().zip(lists.iter()) {
@@ -143,13 +102,13 @@ impl Shell {
             drive::text(&heading);
             parts.push(
                 div()
-                    .px(px(8.0))
+                    .px(px(6.0))
                     .pt(px(12.0))
                     .pb(px(4.0))
-                    .text_size(px(12.0))
+                    .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.subtext)
-                    .child(heading)
+                    .text_color(p.muted)
+                    .child(heading.to_uppercase())
                     .into_any_element(),
             );
             for entry in entries {
@@ -158,26 +117,19 @@ impl Shell {
         }
         if parts.is_empty() {
             let words = format!("No open app or rule matches “{}”.", self.search.trim());
-            parts.push(
-                div()
-                    .px(px(8.0))
-                    .py(px(20.0))
-                    .child(ui::caption(&words, p))
-                    .into_any_element(),
-            );
+            parts.push(div().px(px(6.0)).py(px(20.0)).child(ui::caption(&words, p)).into_any_element());
         }
         div()
-            .w_full()
-            .rounded(px(12.0))
-            .bg(p.card_bg)
-            .border_1()
-            .border_color(p.border)
-            .p(px(6.0))
+            .id("list")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(10.0))
+            .pt(px(4.0))
+            .pb(px(16.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
             .children(parts)
-            .into_any_element()
     }
 
     fn list_row(&self, entry: &Entry, on: &On, p: &Palette) -> AnyElement {
@@ -191,11 +143,11 @@ impl Shell {
         let process = entry.process.clone();
         div()
             .id(SharedString::from(format!("app-{}", entry.process)))
+            .flex_shrink_0()
             .w_full()
-            .min_h(px(52.0))
+            .h(px(52.0))
             .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(8.0))
+            .rounded(px(9.0))
             .border_1()
             .border_color(if selected { p.accent } else { gpui::rgba(0x00000000) })
             .when(selected, |d| d.bg(p.accent_bg))
@@ -205,27 +157,23 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(widgets::app_icon(self.icon_of(entry.path.as_ref()), 32.0, p))
+            .child(widgets::app_icon(self.icon_of(entry.path.as_ref()), 30.0, p))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .gap(px(1.0))
                     .child(
                         div()
                             .text_size(px(13.0))
+                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                             .text_color(p.text)
                             .truncate()
                             .child(entry.process.clone()),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(p.subtext)
-                            .truncate()
-                            .child(entry.subtitle.clone()),
-                    ),
+                    .child(div().text_size(px(12.0)).text_color(p.subtext).truncate().child(entry.subtitle.clone())),
             )
             .when(entry.elevated, |d| d.child(widgets::tag("Admin", p)))
             .when_some(entry.enabled, |d, enabled| {
@@ -241,117 +189,169 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The picked app: what it is, and its glass, or a way to frost it.
+    /// The picked app: a card with its glass's preview beside what it is, then its glass, or a
+    /// way to frost it.
     fn editor(&self, on: &On, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(process) = self.selected.clone() else {
-            return widgets::empty_note(
-                '\u{E71D}',
-                "Pick an app",
-                "Choose an app on the left to frost it or change its glass.",
-                p,
-            );
+            return div()
+                .pt(px(80.0))
+                .child(widgets::empty_note(
+                    '\u{E71D}',
+                    "Pick an app",
+                    "Choose an app on the left to frost it or change its glass.",
+                    p,
+                ))
+                .into_any_element();
         };
         let group = self.group(&process);
-        let detail = match group {
-            Some(group) if group.windows == 1 => format!("{} · 1 window open", group.process),
-            Some(group) => format!("{} · {} windows open", group.process, group.windows),
-            None => format!("{process} · not running"),
-        };
         let rule = self.store.rule(&process);
+        let elevated = group.is_some_and(|group| group.elevated);
+        let windows = match group {
+            Some(group) if group.windows == 1 => "1 window open".to_string(),
+            Some(group) => format!("{} windows open", group.windows),
+            None => "Not running".to_string(),
+        };
         drive::text(&process);
-        let toggle = rule.map(|rule| {
-            let target = process.clone();
+
+        // The status pills: frosted, off or not frosted, and how many windows are open.
+        let (state, dot, fg, bg) = match rule {
+            Some(rule) if rule.enabled => ("Frosted", true, p.green, p.green_bg),
+            Some(_) => ("Off", false, p.subtext, p.surface0),
+            None => ("Not frosted", false, p.subtext, p.surface0),
+        };
+        let pill = |text: &str, dot: bool, fg: gpui::Rgba, bg: gpui::Rgba| {
+            drive::text(text);
             div()
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded_full()
+                .bg(bg)
+                .border_1()
+                .border_color(p.border)
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .text_size(px(13.0))
-                .child(if rule.enabled { "Frosted" } else { "Off" })
-                .child(ui::switch(
-                    "frost-selected",
-                    &format!("Frost {process}"),
-                    rule.enabled,
-                    true,
-                    p,
-                    on.bool(move |on| Message::Enabled(target.clone(), on)),
-                ))
-        });
-        let header = div()
+                .gap(px(6.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .when(dot, |d| d.child(div().size(px(7.0)).rounded_full().bg(fg)))
+                .child(text.to_string())
+        };
+        let pills = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(14.0))
-            .child(widgets::app_icon(
-                self.icon_of(group.and_then(|group| group.path.as_ref())),
-                48.0,
-                p,
-            ))
+            .gap(px(6.0))
+            .child(pill(state, dot, fg, bg))
+            .child(pill(&windows, false, p.subtext, p.surface0))
+            .when(elevated, |d| d.child(widgets::tag("Admin", p)));
+
+        let (words, actions) = match rule {
+            Some(rule) => {
+                let target = process.clone();
+                let actions = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(13.0))
+                            .child(ui::switch(
+                                "frost-selected",
+                                &format!("Frost {process}"),
+                                rule.enabled,
+                                true,
+                                p,
+                                on.bool(move |on| Message::Enabled(target.clone(), on)),
+                            ))
+                            .child(if rule.enabled { "Frosted" } else { "Off" }),
+                    )
+                    .child(div().w(px(6.0)))
+                    .child(ui::button(
+                        "remove-rule",
+                        "Remove rule…",
+                        BtnKind::Secondary,
+                        true,
+                        p,
+                        on.click(Message::AskDelete),
+                    ));
+                (
+                    format!("New {process} windows get this glass as they open. Changes show on its windows right away."),
+                    actions,
+                )
+            }
+            None => (
+                format!(
+                    "Frost it to fade its windows and put glass behind them. New {process} windows get the same look as they open."
+                ),
+                div().flex().items_center().gap(px(10.0)).child(ui::button(
+                    "frost",
+                    &format!("Frost {process}"),
+                    BtnKind::Primary,
+                    !elevated,
+                    p,
+                    on.click(Message::Frost(process.clone())),
+                )),
+            ),
+        };
+        let look = rule.map(|rule| rule.look).unwrap_or_default();
+        let hero = div()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .p(px(18.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(22.0))
+            .child(super::preview::preview(&look, self.dark(), PREVIEW_SIZE.0, PREVIEW_SIZE.1, p))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(260.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(10.0))
+                    .child(pills)
                     .child(
                         div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .truncate()
-                            .child(process.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(widgets::app_icon(
+                                self.icon_of(group.and_then(|group| group.path.as_ref())),
+                                32.0,
+                                p,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(24.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text)
+                                    .child(process.clone()),
+                            ),
                     )
-                    .child(ui::caption(&detail, p)),
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .line_height(px(19.0))
+                            .text_color(p.subtext)
+                            .child(words),
+                    )
+                    .child(div().pt(px(4.0)).child(actions)),
             )
-            .children(toggle)
             .into_any_element();
 
-        let elevated = group.is_some_and(|group| group.elevated);
-        let Some(rule) = rule else {
-            let mut parts = vec![header];
-            if elevated {
-                parts.push(widgets::notice(
-                    "Runs as administrator",
-                    "Blurman can frost it only while Blurman runs as administrator too.",
-                    Tone::Warning,
-                    p,
-                ));
-            }
-            drive::text("Not frosted");
-            let words = format!(
-                "Frost it to fade its windows and put glass behind them. New {process} windows get the same look as they open."
-            );
-            parts.push(ui::section(
-                None,
-                vec![div()
-                    .py(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("Not frosted"),
-                    )
-                    .child(ui::words(&words, p))
-                    .child(div().flex().child(ui::button(
-                        "frost",
-                        &format!("Frost {process}"),
-                        BtnKind::Primary,
-                        !elevated,
-                        p,
-                        on.click(Message::Frost(process.clone())),
-                    )))
-                    .child(ui::caption("You can change its look right after.", p))
-                    .into_any_element()],
-                p,
-            ));
-            return column(parts);
-        };
-
-        let mut parts = vec![header];
-        // Why a frosted app may not look frosted right now.
+        let mut parts = vec![hero];
+        // Why an app may not look frosted right now.
         if elevated {
             parts.push(widgets::notice(
                 "Runs as administrator",
@@ -359,7 +359,7 @@ impl Shell {
                 Tone::Warning,
                 p,
             ));
-        } else if rule.enabled && group.is_some_and(|group| group.fullscreen) {
+        } else if rule.is_some_and(|rule| rule.enabled) && group.is_some_and(|group| group.fullscreen) {
             parts.push(widgets::notice(
                 "Fullscreen",
                 "Blurman leaves a window that covers the screen alone. It frosts again when it stops.",
@@ -367,7 +367,9 @@ impl Shell {
                 p,
             ));
         }
-        parts.push(super::preview::preview(&rule.look, self.dark(), p));
+        let Some(rule) = rule else {
+            return column(parts);
+        };
         let tab = match self.tab {
             Tab::Look => 0,
             Tab::Finish => 1,
@@ -375,6 +377,7 @@ impl Shell {
         };
         parts.push(
             div()
+                .pt(px(4.0))
                 .flex()
                 .child(ui::choices(
                     "tabs",
@@ -400,22 +403,6 @@ impl Shell {
             Tab::Behavior => self.behavior_rows(&mut cards, rule, on, p, cx),
         }
         parts.extend(cards.done());
-        parts.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(ui::button(
-                    "remove-rule",
-                    "Remove rule…",
-                    BtnKind::Secondary,
-                    true,
-                    p,
-                    on.click(Message::AskDelete),
-                ))
-                .child(ui::caption(&format!("{process} goes back to normal. Blurman asks first."), p))
-                .into_any_element(),
-        );
         column(parts)
     }
 
@@ -764,7 +751,6 @@ fn under(chips: AnyElement, adder: AnyElement, any: bool) -> AnyElement {
 fn column(parts: Vec<AnyElement>) -> AnyElement {
     div()
         .w_full()
-        .max_w(px(EDITOR_WIDTH))
         .flex()
         .flex_col()
         .gap(px(16.0))

@@ -22,8 +22,10 @@ use gpui::{
 /// The family Windows' icons are drawn in.
 pub const ICONS: &str = "Segoe Fluent Icons";
 
-/// The widest a page of cards gets.
-pub const PAGE_WIDTH: f32 = 960.0;
+/// The widest a page's column gets (Shellman's Settings), centred in the space beside the sidebar.
+pub const PAGE_WIDTH: f32 = 820.0;
+/// Room either side of a page's column.
+pub const PAGE_PAD: f32 = 32.0;
 
 /// A Segoe Fluent Icons glyph, `size` pixels high. Give it a colour with `.text_color(…)`.
 pub fn glyph(code: char, size: f32) -> Div {
@@ -38,7 +40,7 @@ pub fn glyph(code: char, size: f32) -> Div {
         .child(code.to_string())
 }
 
-/// A page: it scrolls, with room around it, its parts in a column at most [`PAGE_WIDTH`] wide.
+/// A page: it scrolls, its parts in a column at most [`PAGE_WIDTH`] wide, centred.
 /// `id` keeps its scroll position apart from other pages'.
 pub fn page(id: &'static str, parts: Vec<AnyElement>) -> AnyElement {
     div()
@@ -48,13 +50,14 @@ pub fn page(id: &'static str, parts: Vec<AnyElement>) -> AnyElement {
         .child(
             div()
                 .w_full()
-                .max_w(px(PAGE_WIDTH))
-                .px(px(28.0))
-                .pt(px(18.0))
-                .pb(px(28.0))
+                .max_w(px(PAGE_WIDTH + 2.0 * PAGE_PAD))
+                .mx_auto()
+                .px(px(PAGE_PAD))
+                .pt(px(20.0))
+                .pb(px(36.0))
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(px(16.0))
                 .children(parts),
         )
         .into_any_element()
@@ -65,12 +68,20 @@ pub fn page_header(title: &str, words: &str, p: &Palette) -> AnyElement {
     if words.is_empty() {
         return ui::page_title(title, p);
     }
+    drive::text(words);
     div()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(4.0))
+        .pb(px(4.0))
         .child(ui::page_title(title, p))
-        .child(ui::caption(words, p))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .text_color(p.subtext)
+                .child(words.to_string()),
+        )
         .into_any_element()
 }
 

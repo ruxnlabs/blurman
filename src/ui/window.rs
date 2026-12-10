@@ -13,13 +13,12 @@ use crate::target::{self, AppGroup};
 use blurman_ui::app_window as ui;
 use blurman_ui::components::BtnKind;
 use blurman_ui::text_input::{self, Changed, Submitted, TextInput};
-use blurman_ui::window_buttons::{window_buttons, WindowButton};
 use blurman_ui::{drive, window_placement, BackdropMode, Palette};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, px, AnyElement, App, AppContext, Application, ClickEvent, Context, CursorStyle, Div,
     Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
+    Render, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -42,12 +41,12 @@ const TOAST_FOR: Duration = Duration::from_secs(5);
 const OPEN_SIZE: (f32, f32) = (1180.0, 780.0);
 const MIN_SIZE: (f32, f32) = (760.0, 540.0);
 /// Below this width the sidebar is a rail of icons, which leaves the editor room for its rows.
-const COMPACT_BELOW: f32 = 1140.0;
-/// Below this width the Apps page shows the list or the editor, not both.
-const ONE_PANE_BELOW: f32 = 960.0;
+const COMPACT_BELOW: f32 = 900.0;
+/// Below this width beside the sidebar, the Apps page shows the list or the editor, not both.
+const ONE_PANE_BELOW: f32 = 820.0;
 const TITLEBAR_HEIGHT: f32 = 44.0;
-const SIDEBAR_WIDTH: f32 = 248.0;
-const RAIL_WIDTH: f32 = 64.0;
+const SIDEBAR_WIDTH: f32 = 244.0;
+const RAIL_WIDTH: f32 = 56.0;
 
 pub(super) const THEMES: [(&str, &str); 3] = [("windows", "System"), ("light", "Light"), ("dark", "Dark")];
 pub(super) const ACCENTS: [(&str, &str); 3] = [("blue", "Blue"), ("mauve", "Mauve"), ("lavender", "Lavender")];
@@ -1427,12 +1426,13 @@ impl Render for Shell {
         let p = super::palette(&self.settings.appearance, window.appearance());
         let on = On(cx.entity().downgrade());
         let width = f32::from(window.viewport_size().width);
-        let compact = self.settings.appearance.compact_sidebar || width < COMPACT_BELOW;
-        let one_pane = width < ONE_PANE_BELOW;
+        let narrow = width < COMPACT_BELOW;
+        let compact = self.settings.appearance.compact_sidebar || narrow;
         let side_width = if compact { RAIL_WIDTH } else { SIDEBAR_WIDTH };
+        let one_pane = width - side_width < ONE_PANE_BELOW;
 
-        let titlebar = self.titlebar(side_width, compact, window.is_maximized(), &p);
-        let sidebar = self.sidebar(side_width, compact, &on, &p);
+        let sidebar = self.sidebar(compact, narrow, &on, &p);
+        let bar = self.main_bar(window.is_maximized(), &on, &p, cx);
         let page = match self.page {
             Page::Apps => self.apps_page(one_pane, &on, &p, window, cx),
             Page::Presets => self.presets_page(&on, &p),
@@ -1448,7 +1448,8 @@ impl Render for Shell {
             .bg(p.main_bg)
             .flex()
             .flex_col()
-            .child(page);
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(page));
 
         // No background of its own: the sidebar and the page paint theirs over the backdrop (two
         // translucent layers stacked would hide its blur).
@@ -1460,9 +1461,8 @@ impl Render for Shell {
             .relative()
             .text_color(p.text)
             .flex()
-            .flex_col()
-            .child(titlebar)
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(content));
+            .child(sidebar)
+            .child(content);
         if let Some(dialog) = self.dialog.clone() {
             root = root.child(self.dialog_view(&dialog, &on, &p, cx));
         }
@@ -1475,171 +1475,240 @@ impl Render for Shell {
 }
 
 impl Shell {
-    /// The titlebar: over the sidebar, the icon, Blurman and its version; over the page, the
-    /// window's buttons (Windows' hit-test areas, so Snap Layouts work). Both halves drag.
-    fn titlebar(&self, side_width: f32, compact: bool, maximized: bool, p: &Palette) -> Div {
-        drive::text("Blurman");
-        let hook = |button: WindowButton, el: Stateful<Div>| {
-            el.window_control_area(match button {
-                WindowButton::Minimize => WindowControlArea::Min,
-                WindowButton::Maximize => WindowControlArea::Max,
-                WindowButton::Close => WindowControlArea::Close,
-            })
-        };
-        let mut left = div()
-            .w(px(side_width))
-            .h_full()
-            .flex_shrink_0()
-            .bg(p.sidebar_bg)
-            .border_r_1()
-            .border_b_1()
-            .border_color(p.border)
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(img(self.app_icon.clone()).size(px(16.0)).flex_shrink_0());
-        if compact {
-            left = left.justify_center();
-        } else {
-            left = left
-                .pl(px(16.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child("Blurman"),
-                )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.5))
-                        .rounded(px(5.0))
-                        .bg(p.surface0)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.subtext)
-                        .child(env!("CARGO_PKG_VERSION")),
-                );
-        }
-        let right = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(p.main_bg)
-            .border_b_1()
-            .border_color(p.border)
-            .pr(px(8.0))
-            .flex()
-            .items_center()
-            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-            .child(window_buttons(
-                &[WindowButton::Minimize, WindowButton::Maximize, WindowButton::Close],
-                maximized,
-                p,
-                &hook,
-            ));
-        div()
-            .h(px(TITLEBAR_HEIGHT))
+    /// The title bar over the page: the page's name, a strip that moves the window, the page's
+    /// tools (the Apps page's search and Pick a window), and the caption buttons flush in the
+    /// corner (Windows' hit-test areas, so Snap Layouts work).
+    fn main_bar(&self, maximized: bool, on: &On, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let title = self.page.title();
+        drive::text(title);
+        let mut bar = div()
             .w_full()
+            .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.border)
+            .pl(px(18.0))
             .flex()
-            .child(left)
-            .child(right)
+            .items_center()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .whitespace_nowrap()
+                    .child(title),
+            )
+            .child(div().flex_1().min_w(px(24.0)).h_full().window_control_area(WindowControlArea::Drag));
+        if self.page == Page::Apps {
+            bar = bar.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pr(px(8.0))
+                    .child(widgets::field(&self.inputs.search, "Search apps", 240.0, p, cx))
+                    .child(widgets::glyph_button(
+                        "pick-window",
+                        '\u{E7C9}',
+                        "Pick a window",
+                        BtnKind::Secondary,
+                        true,
+                        p,
+                        on.click(Message::PickWindow),
+                    )),
+            );
+        }
+        bar.child(caption_buttons(maximized, p))
     }
 
-    fn sidebar(&self, width: f32, compact: bool, on: &On, p: &Palette) -> AnyElement {
-        let mut items: Vec<AnyElement> = Vec::new();
-        if compact {
-            let paused = self.store.paused;
-            let label = if paused { "Resume" } else { "Pause all" };
-            items.push(self.rail_button("rail-pause", if paused { '\u{E768}' } else { '\u{E769}' }, label, false, on.click(Message::TogglePause), p));
-            // The rail has no room for the status card's words, so what it would say (a problem,
-            // or an auto-pause) is a mark here.
-            let status = self.shared.status();
-            if !status.is_empty() || self.shared.auto_paused.get().is_some() {
-                items.push(
-                    div()
-                        .w_full()
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(p.amber)
-                        .child(glyph('\u{E7BA}', 16.0))
-                        .into_any_element(),
-                );
+    /// The sidebar, Shellman's: level with the title bar, the fold button, the icon and Blurman;
+    /// the pages in groups; and at its foot what Blurman is doing, with Pause all or Resume.
+    /// Folded (or in a narrow window) it is a rail of icons.
+    fn sidebar(&self, compact: bool, narrow: bool, on: &On, p: &Palette) -> AnyElement {
+        drive::text("Blurman");
+        let mut head = div()
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.border)
+            .flex()
+            .items_center();
+        head = if compact { head.justify_center() } else { head.pl(px(12.0)).gap(px(8.0)) };
+        // The fold button: a narrow window keeps the rail, so it has none.
+        if !narrow {
+            let folded = self.settings.appearance.compact_sidebar;
+            let press = drive::pressable(
+                if folded { "Show the sidebar" } else { "Fold the sidebar" },
+                true,
+                on.click(Message::Compact(!folded)),
+            );
+            let hover = p.hover_bg;
+            let fg = p.text;
+            head = head.child(
+                div()
+                    .id("sidebar-fold")
+                    .size(px(28.0))
+                    .flex_shrink_0()
+                    .rounded(px(7.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(p.subtext)
+                    .hover(move |s| s.bg(hover).text_color(fg))
+                    .on_click(move |e, w, cx| press(e, w, cx))
+                    .child(glyph('\u{E700}', 13.0)),
+            );
+        }
+        if !compact {
+            head = head.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img(self.app_icon.clone()).size(px(16.0)).flex_shrink_0())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("Blurman"),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .bg(p.surface0)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.subtext)
+                            .child(env!("CARGO_PKG_VERSION")),
+                    ),
+            );
+        } else if narrow {
+            head = head.child(img(self.app_icon.clone()).size(px(16.0)));
+        }
+
+        let mut list = div()
+            .id("sidebar-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(if compact { 8.0 } else { 10.0 }))
+            .pt(px(4.0))
+            .pb(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        let groups: [(&str, &[Page]); 3] = [
+            ("Glass", &[Page::Apps, Page::Presets]),
+            ("Control", &[Page::Shortcuts, Page::AutoPause]),
+            ("Blurman", &[Page::Settings]),
+        ];
+        for (title, pages) in groups {
+            list = list.child(if compact {
+                div().mt(px(6.0)).mb(px(4.0)).mx(px(8.0)).h(px(1.0)).flex_shrink_0().bg(p.border)
+            } else {
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .pt(px(10.0))
+                    .pb(px(4.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.muted)
+                    .child(title.to_uppercase())
+            });
+            for page in pages {
+                list = list.child(self.nav_item(*page, compact, on, p));
             }
-            items.push(div().h(px(6.0)).into_any_element());
-        } else {
-            items.push(self.status_card(on, p));
         }
-        for page in [Page::Apps, Page::Presets, Page::Shortcuts, Page::AutoPause] {
-            items.push(self.nav_item(page, compact, on, p));
-        }
-        items.push(div().flex_1().into_any_element());
-        items.push(self.nav_item(Page::Settings, compact, on, p));
+
         div()
-            .w(px(width))
+            .w(px(if compact { RAIL_WIDTH } else { SIDEBAR_WIDTH }))
             .h_full()
             .flex_shrink_0()
             .bg(p.sidebar_bg)
             .border_r_1()
             .border_color(p.border)
-            .px(px(10.0))
-            .py(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .children(items)
+            .child(head)
+            .child(list)
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .p(px(10.0))
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(self.status(compact, on, p)),
+            )
             .into_any_element()
     }
 
-    /// What Blurman is doing right now, with Pause all or Resume.
-    fn status_card(&self, on: &On, p: &Palette) -> AnyElement {
+    /// What Blurman is doing right now, with Pause all or Resume. Folded, just the button, and a
+    /// mark when there is something to read (a problem, or an auto-pause).
+    fn status(&self, compact: bool, on: &On, p: &Palette) -> AnyElement {
         let paused = self.store.paused;
         let auto = self.shared.auto_paused.get();
+        let problem = self.shared.status();
+        let label = if paused { "Resume" } else { "Pause all" };
+        let icon = if paused { '\u{E768}' } else { '\u{E769}' };
+        if compact {
+            let press = drive::pressable(label, true, on.click(Message::TogglePause));
+            let hover = p.hover_bg;
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .when(!problem.is_empty() || auto.is_some(), |d| {
+                    d.child(glyph('\u{E7BA}', 15.0).text_color(p.amber))
+                })
+                .child(
+                    div()
+                        .id("rail-pause")
+                        .size(px(36.0))
+                        .rounded(px(9.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(if paused { p.accent } else { p.text })
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |e, w, cx| press(e, w, cx))
+                        .child(glyph(icon, 15.0)),
+                )
+                .into_any_element();
+        }
         let frosted = self.store.rules.iter().filter(|rule| rule.enabled).count();
         let resting = paused || auto.is_some();
         let (heading, words) = match (&auto, paused, frosted) {
-            (_, true, _) => (
-                "Paused".to_string(),
-                "Every app is back to normal. Your rules are kept.".to_string(),
-            ),
-            (Some(reason), false, _) => (
-                "Auto-paused".to_string(),
-                format!("{reason}. Apps frost again once that ends."),
-            ),
-            (None, false, 0) => (
-                "Nothing frosted yet".to_string(),
-                "Pick an app on the Apps page to put glass behind it.".to_string(),
-            ),
-            (None, false, 1) => (
-                "Frosting 1 app".to_string(),
-                "New windows of it are faded the moment they open.".to_string(),
-            ),
-            (None, false, many) => (
-                format!("Frosting {many} apps"),
-                "New windows of these apps are faded the moment they open.".to_string(),
-            ),
+            (_, true, _) => ("Paused".to_string(), "Every app is back to normal. Your rules are kept.".to_string()),
+            (Some(reason), false, _) => ("Auto-paused".to_string(), format!("{reason}. Apps frost again once that ends.")),
+            (None, false, 0) => ("Nothing frosted yet".to_string(), "Pick an app on the Apps page to put glass behind it.".to_string()),
+            (None, false, 1) => ("Frosting 1 app".to_string(), "New windows of it are faded the moment they open.".to_string()),
+            (None, false, many) => (format!("Frosting {many} apps"), "New windows of these apps are faded the moment they open.".to_string()),
         };
         drive::text(&heading);
         let dot = if resting {
-            div().size(px(8.0)).rounded_full().border_1().border_color(p.subtext)
+            div().size(px(8.0)).flex_shrink_0().rounded_full().border_1().border_color(p.subtext)
         } else {
-            div().size(px(8.0)).rounded_full().bg(p.green)
+            div().size(px(8.0)).flex_shrink_0().rounded_full().bg(p.green)
         };
-        let label = if paused { "Resume" } else { "Pause all" };
-        let mut card = div()
-            .w_full()
-            .mb(px(10.0))
-            .rounded(px(12.0))
-            .bg(p.card_bg)
-            .border_1()
-            .border_color(p.border)
-            .px(px(14.0))
-            .py(px(12.0))
+        div()
+            .px(px(4.0))
+            .py(px(4.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -1649,33 +1718,24 @@ impl Shell {
                     .items_center()
                     .gap(px(8.0))
                     .child(dot)
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(heading),
-                    ),
+                    .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(heading)),
             )
             .child(ui::caption(&words, p))
+            .when(!problem.is_empty(), |d| d.child(widgets::warning(&problem, p)))
             .child(div().flex().child(widgets::glyph_button(
                 "status-pause",
-                if paused { '\u{E768}' } else { '\u{E769}' },
+                icon,
                 label,
                 if paused { BtnKind::Primary } else { BtnKind::Secondary },
                 true,
                 p,
                 on.click(Message::TogglePause),
-            )));
-        // A problem the effect thread ran into: an app it cannot frost, a file it cannot save.
-        let status = self.shared.status();
-        if !status.is_empty() {
-            card = card.child(widgets::warning(&status, p));
-        }
-        card.into_any_element()
+            )))
+            .into_any_element()
     }
 
-    /// A page in the sidebar: its icon and name, the accent's tint and border while it is shown.
+    /// A page in the sidebar: its icon on a tile and its name, the accent's fill and border while
+    /// it is shown.
     fn nav_item(&self, page: Page, compact: bool, on: &On, p: &Palette) -> AnyElement {
         let selected = self.page == page;
         let press = drive::pressable(page.title(), true, on.click(Message::Page(page)));
@@ -1684,8 +1744,7 @@ impl Shell {
             .id(SharedString::from(format!("nav-{}", page.title())))
             .flex_shrink_0()
             .w_full()
-            .h(px(36.0))
-            .px(px(10.0))
+            .h(px(38.0))
             .rounded(px(9.0))
             .border_1()
             .border_color(if selected { p.accent } else { gpui::rgba(0x00000000) })
@@ -1695,46 +1754,34 @@ impl Shell {
             .on_click(move |e, w, cx| press(e, w, cx))
             .flex()
             .items_center()
-            .when(compact, |d| d.justify_center())
-            .gap(px(12.0))
-            .child(glyph(page.glyph(), 15.0).text_color(if selected { p.accent } else { p.subtext }))
+            .gap(px(10.0))
+            .map(|d| if compact { d.justify_center() } else { d.px(px(5.0)) })
+            .child(
+                div()
+                    .size(px(26.0))
+                    .flex_shrink_0()
+                    .rounded(px(7.0))
+                    .bg(p.surface0)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(if selected { p.accent } else { p.subtext })
+                    .child(glyph(page.glyph(), 13.0)),
+            )
             .when(!compact, |d| {
                 d.child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(13.0))
                         .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                         .text_color(if selected { p.text } else { p.subtext })
                         .child(page.title()),
                 )
             })
-            .into_any_element()
-    }
-
-    fn rail_button(
-        &self,
-        id: &str,
-        icon: char,
-        label: &str,
-        selected: bool,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        p: &Palette,
-    ) -> AnyElement {
-        let press = drive::pressable(label, true, on_click);
-        let hover = p.hover_bg;
-        div()
-            .id(SharedString::from(id.to_owned()))
-            .w_full()
-            .h(px(36.0))
-            .rounded(px(9.0))
-            .when(selected, |d| d.bg(p.accent_bg))
-            .hover(move |s| s.bg(hover))
-            .cursor(CursorStyle::PointingHand)
-            .on_click(move |e, w, cx| press(e, w, cx))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(p.text)
-            .child(glyph(icon, 15.0))
             .into_any_element()
     }
 
@@ -1810,6 +1857,38 @@ impl Shell {
             }
         }
     }
+}
+
+/// Minimize, maximize and close, 36 px each and flush in the corner (Shellman's).
+fn caption_buttons(maximized: bool, p: &Palette) -> Div {
+    let caption = |id: &'static str, sign: &'static str, area: WindowControlArea| {
+        div()
+            .id(id)
+            .w(px(36.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family("Segoe MDL2 Assets")
+            .text_size(px(10.0))
+            .text_color(p.subtext)
+            .window_control_area(area)
+            .child(sign)
+    };
+    let (hover, fg) = (p.hover_bg, p.text);
+    div()
+        .h_full()
+        .flex()
+        .flex_shrink_0()
+        .child(caption("caption-min", "\u{E921}", WindowControlArea::Min).hover(move |s| s.bg(hover).text_color(fg)))
+        .child(
+            caption("caption-max", if maximized { "\u{E923}" } else { "\u{E922}" }, WindowControlArea::Max)
+                .hover(move |s| s.bg(hover).text_color(fg)),
+        )
+        .child(
+            caption("caption-close", "\u{E8BB}", WindowControlArea::Close)
+                .hover(|s| s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::rgb(0xffffff))),
+        )
 }
 
 /// The tint dialog's ready colors: greys, then a few soft hues.
