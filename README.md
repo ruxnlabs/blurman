@@ -9,7 +9,7 @@ Frosted glass behind the Windows apps you pick. Chrome, Edge, Electron apps, Not
 <p align="center"><img src="docs/app.png" alt="The Blurman window: frosted apps with switches on the left, and the selected app's look on the right" width="880"></p>
 
 <p align="center">
-  <img src="docs/finish.png" alt="The Finish tab, with tint, saturation, and grain" width="436">
+  <img src="docs/finish.png" alt="An app's Finish settings, with tint, saturation, and grain" width="436">
   <img src="docs/presets.png" alt="The Presets page, with the six built-in looks" width="436">
 </p>
 
@@ -23,7 +23,7 @@ The window has a sidebar with five pages, and what Blurman is doing right now, w
 - Click an app to edit it. A **preview** at the top shows its glass, close to what Blurman puts behind the app, and follows every slider. **Look** sets **Frost** or **Acrylic**, **transparency**, and **blur**, and puts a preset on it. Frost blurs what is behind the window. Acrylic is the milky system glass, and its slider sets how milky it is. Changes apply as you make them.
 - **Finish** adds a **tint** (a color you pick, or one that follows the Windows theme or accent color), **saturation** from grey to vivid, **milk**, **contrast**, and fine **grain**. Milk lifts what shows through to a bright, milky glass while keeping its color, the way Windows light acrylic does, so an app in light mode looks frosted instead of grey. Glass with no milk of its own gets it by itself while Windows apps are in light mode; **Adapt to light mode** turns that off for an app that stays dark. Acrylic takes the tint color too.
 - **Behavior** is per app. **While you use it** can stay the same (the default), turn **Lighter**, or go **Solid** while the app has focus, fading back to frosted when you move on. **Only titles** and **Skip titles** frost some of an app's windows and not others, like every Chrome window except YouTube. Titles are checked again as they change.
-- **Presets** keeps saved looks you can put on any app. Blurman comes with Subtle, Heavy glass, Vibrant, Smoke, Milky, and Light apps, which is made for apps in light mode. Save your own from an app's Look tab, and rename or delete them on the Presets page, which can also add back any built-in preset your list lacks.
+- **Presets** keeps saved looks you can put on any app. Blurman comes with Subtle, Heavy glass, Vibrant, Smoke, Milky, and Light apps, which is made for apps in light mode. Save your own with Save as preset on an app's glass, and rename or delete them on the Presets page, where each shows a preview of its look, which can also add back any built-in preset your list lacks.
 - New glass eases into focus instead of snapping on.
 - Rules are saved per app and come back on every new window of that app. New windows are faded the moment the app creates them, so they never appear solid first.
 - The Blurman window sits on glass of its own: **Frosted Glass**, a **Subtle** tint of the desktop, or **Solid**, picked in **Settings**. Made narrow, it shows the app list or the picked app, one at a time.

@@ -56,6 +56,7 @@ pub(super) const FOCUSES: [FocusLook; 3] = [FocusLook::Same, FocusLook::Lighter,
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Page {
+    Home,
     Apps,
     Presets,
     Shortcuts,
@@ -66,6 +67,7 @@ pub(super) enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Page::Home => "Home",
             Page::Apps => "Apps",
             Page::Presets => "Presets",
             Page::Shortcuts => "Shortcuts",
@@ -77,6 +79,7 @@ impl Page {
     /// Its Segoe Fluent Icons glyph.
     fn glyph(self) -> char {
         match self {
+            Page::Home => '\u{E80F}',
             Page::Apps => '\u{E71D}',
             Page::Presets => '\u{E734}',
             Page::Shortcuts => '\u{E765}',
@@ -86,16 +89,11 @@ impl Page {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Tab {
-    Look,
-    Finish,
-    Behavior,
-}
-
 /// One row of the app list: from a rule, an open app, or both.
 pub(super) struct Entry {
     pub(super) process: String,
+    /// The name the app gives itself, or its exe's.
+    pub(super) name: String,
     pub(super) subtitle: String,
     pub(super) path: Option<String>,
     /// Some(on) when the app has a rule.
@@ -113,9 +111,7 @@ pub(super) enum Naming {
 /// The dialog over the window, if any.
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Dialog {
-    DeleteRule(String),
     DeleteAll,
-    DeletePreset(usize),
     Name(Naming),
     Tint,
 }
@@ -123,7 +119,22 @@ pub(super) enum Dialog {
 #[derive(Clone, Debug)]
 pub(super) enum Message {
     Page(Page),
-    Tab(Tab),
+    /// The Apps page with this app picked.
+    OpenApp(String),
+    /// Frost an app and stay where you are.
+    FrostHere(String),
+    /// The selected app's look on this app, or on every other frosted app.
+    CopyLook(Option<String>),
+    /// Put back what was just removed.
+    Undo,
+    /// The app search, from Ctrl+K or Ctrl+F.
+    FocusSearch,
+    Export,
+    Import,
+    /// A back-up file was written, or could not be.
+    Exported(Result<String, String>),
+    /// A file picked to restore from.
+    ImportFrom(std::path::PathBuf),
     PickWindow,
     /// Back to the app list, where the window is too narrow to show it beside the editor.
     Back,
@@ -150,11 +161,11 @@ pub(super) enum Message {
     AddSkip,
     RemoveSkip(usize),
     Save,
-    AskDelete,
+    DeleteRule,
     TogglePause,
     ApplyPreset(usize),
     AskName(Naming),
-    AskDeletePreset(usize),
+    DeletePreset(usize),
     /// The dialog closed: with its main button (true), or Cancel.
     Dialog(bool),
     UseShortcuts(bool),
@@ -249,11 +260,12 @@ pub struct Shell {
     pub(super) groups: Vec<AppGroup>,
     /// Each exe's icon at 48 px, by path; None when it has none.
     pub(super) icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    /// Each exe's own name for itself, by path.
+    names: HashMap<String, Option<String>>,
     app_icon: Arc<gpui::Image>,
     pub(super) search: String,
     pub(super) selected: Option<String>,
     pub(super) page: Page,
-    pub(super) tab: Tab,
     seen_generation: u64,
     seen_settings: u64,
     /// A slider moved and its rule is not on disk yet.
@@ -267,7 +279,9 @@ pub struct Shell {
     pub(super) recording: Option<HotkeyAction>,
     /// A schedule time is still being typed, not yet a whole time.
     pub(super) typing_time: bool,
-    toast: Option<String>,
+    toast: Option<Toast>,
+    /// How wide the page beside the sidebar is, for pages that lay out in columns.
+    pub(super) content_width: f32,
     pub(super) inputs: Inputs,
     focus: FocusHandle,
     hwnd: isize,
@@ -441,11 +455,11 @@ impl Shell {
             launched_at_startup: startup,
             groups: Vec::new(),
             icons: HashMap::new(),
+            names: HashMap::new(),
             app_icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, ICON_PNG.to_vec())),
             search: String::new(),
             selected: None,
-            page: Page::Apps,
-            tab: Tab::Look,
+            page: Page::Home,
             unsaved: false,
             dialog: None,
             menu: None,
@@ -453,6 +467,7 @@ impl Shell {
             recording: None,
             typing_time: false,
             toast: None,
+            content_width: 900.0,
             inputs,
             focus: cx.focus_handle(),
             hwnd: 0,
@@ -520,7 +535,82 @@ impl Shell {
                 self.reset_times(cx);
                 self.page = page;
             }
-            Message::Tab(tab) => self.tab = tab,
+            Message::OpenApp(process) => {
+                self.flush_drafts(window, cx);
+                self.stop_recording();
+                self.reset_times(cx);
+                self.page = Page::Apps;
+                self.selected = Some(process);
+            }
+            Message::FrostHere(process) => {
+                if self.store.rule(&process).is_none() {
+                    self.store.toggle_app(&process, Look::default());
+                    self.publish(window, cx);
+                    let name = self.display_name(&process);
+                    self.notify(format!("{name} is frosted"), window, cx);
+                }
+            }
+            Message::CopyLook(target) => {
+                if let Some(look) = self.selected_rule().map(|rule| rule.look) {
+                    let selected = self.selected.clone().unwrap_or_default();
+                    let mut count = 0;
+                    for rule in &mut self.store.rules {
+                        let wanted = match &target {
+                            Some(process) => rule.process.eq_ignore_ascii_case(process),
+                            None => rule.enabled && !rule.process.eq_ignore_ascii_case(&selected),
+                        };
+                        if wanted && rule.look != look {
+                            rule.look = look;
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        self.publish(window, cx);
+                    }
+                    let text = match (count, &target) {
+                        (0, _) => "They already look like this".to_string(),
+                        (_, Some(process)) => format!("{} now looks like {}", self.display_name(process), self.display_name(&selected)),
+                        (1, None) => "1 more app now looks like this".to_string(),
+                        (many, None) => format!("{many} more apps now look like this"),
+                    };
+                    self.notify(text, window, cx);
+                }
+            }
+            Message::Undo => {
+                if let Some(undo) = self.toast.take().and_then(|toast| toast.undo) {
+                    match undo {
+                        Undo::Rule(rule) => {
+                            let process = rule.process.clone();
+                            self.store.upsert(rule);
+                            self.publish(window, cx);
+                            self.selected = Some(process);
+                        }
+                        Undo::Preset(index, preset) => {
+                            let index = index.min(self.settings.presets.len());
+                            self.settings.presets.insert(index, preset);
+                            self.save_settings(window, cx);
+                        }
+                    }
+                }
+            }
+            Message::FocusSearch => {
+                if self.page != Page::Apps {
+                    self.flush_drafts(window, cx);
+                    self.stop_recording();
+                    self.page = Page::Apps;
+                }
+                let input = self.inputs.search.clone();
+                input.read(cx).focus(window);
+            }
+            Message::Export => self.export(window, cx),
+            Message::Import => self.import(window, cx),
+            Message::Exported(result) => match result {
+                Ok(text) | Err(text) => self.notify(text, window, cx),
+            },
+            Message::ImportFrom(path) => {
+                let text = self.import_from(&path);
+                self.notify(text, window, cx);
+            }
             Message::Back => {
                 self.flush_drafts(window, cx);
                 self.selected = None;
@@ -565,7 +655,6 @@ impl Shell {
             Message::Frost(process) => {
                 self.store.toggle_app(&process, Look::default());
                 self.selected = Some(process);
-                self.tab = Tab::Look;
                 self.publish(window, cx);
             }
             Message::Style(style) => self.change_look(window, cx, |look| look.style = style),
@@ -656,9 +745,16 @@ impl Shell {
                     self.publish(window, cx);
                 }
             }
-            Message::AskDelete => {
+            Message::DeleteRule => {
                 if let Some(process) = self.selected.clone() {
-                    self.dialog = Some(Dialog::DeleteRule(process));
+                    if let Some(rule) = self.store.rule(&process).cloned() {
+                        self.store
+                            .rules
+                            .retain(|rule| !rule.process.eq_ignore_ascii_case(&process));
+                        self.publish(window, cx);
+                        let name = self.display_name(&process);
+                        self.notify_undo(format!("{name} is back to normal"), Undo::Rule(rule), window, cx);
+                    }
                 }
             }
             Message::TogglePause => {
@@ -680,7 +776,14 @@ impl Shell {
                 let input = self.inputs.name.clone();
                 input.read(cx).focus(window);
             }
-            Message::AskDeletePreset(index) => self.dialog = Some(Dialog::DeletePreset(index)),
+            Message::DeletePreset(index) => {
+                if index < self.settings.presets.len() {
+                    let preset = self.settings.presets.remove(index);
+                    self.save_settings(window, cx);
+                    let text = format!("Deleted {}", preset.name);
+                    self.notify_undo(text, Undo::Preset(index, preset), window, cx);
+                }
+            }
             Message::AskDeleteAll => self.dialog = Some(Dialog::DeleteAll),
             Message::Dialog(confirmed) => {
                 if let Some(dialog) = self.dialog.take() {
@@ -766,21 +869,9 @@ impl Shell {
     /// The dialog's main button was pressed.
     fn dialog_done(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         match dialog {
-            Dialog::DeleteRule(process) => {
-                self.store
-                    .rules
-                    .retain(|rule| !rule.process.eq_ignore_ascii_case(&process));
-                self.publish(window, cx);
-            }
             Dialog::DeleteAll => {
                 self.store.rules.clear();
                 self.publish(window, cx);
-            }
-            Dialog::DeletePreset(index) => {
-                if index < self.settings.presets.len() {
-                    self.settings.presets.remove(index);
-                    self.save_settings(window, cx);
-                }
             }
             Dialog::Tint => {
                 let tint = Rgb::parse(self.inputs.tint.read(cx).text().trim()).unwrap_or(self.tint_draft);
@@ -869,6 +960,12 @@ impl Shell {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.recording.is_none() {
+            let mods = event.keystroke.modifiers;
+            if mods.control && !mods.alt && matches!(event.keystroke.key.as_str(), "k" | "f") {
+                self.update(Message::FocusSearch, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if event.keystroke.key == "escape" {
                 if self.dialog.is_some() {
                     self.update(Message::Dialog(false), window, cx);
@@ -1136,6 +1233,9 @@ impl Shell {
                 if !self.icons.contains_key(path) {
                     self.icons.insert(path.clone(), icon_image(path));
                 }
+                if !self.names.contains_key(path) {
+                    self.names.insert(path.clone(), crate::icons::exe_name(path));
+                }
             }
         }
     }
@@ -1161,8 +1261,14 @@ impl Shell {
     }
 
     pub(super) fn notify(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.toast = Some(text);
+        self.toast = Some(Toast { text, undo: None });
         self._toast = Some(self.after(TOAST_FOR, Message::ToastDone, window, cx));
+    }
+
+    /// A short message with Undo, for a while longer than one without.
+    fn notify_undo(&mut self, text: String, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.toast = Some(Toast { text, undo: Some(undo) });
+        self._toast = Some(self.after(TOAST_FOR * 2, Message::ToastDone, window, cx));
     }
 
     /// `message` for the window once `delay` has passed (dropping the task forgets it).
@@ -1284,6 +1390,102 @@ impl Shell {
         path.and_then(|path| self.icons.get(path)).cloned().flatten()
     }
 
+    /// The app's own name ("Google Chrome") while it is open, else its exe's ("chrome.exe").
+    pub(super) fn display_name(&self, process: &str) -> String {
+        self.group(process)
+            .and_then(|group| group.path.as_ref())
+            .and_then(|path| self.names.get(path).cloned().flatten())
+            .unwrap_or_else(|| process.to_string())
+    }
+
+    /// The icon of an app by its exe's name, while it is open.
+    pub(super) fn icon_for(&self, process: &str) -> Option<Arc<gpui::Image>> {
+        self.icon_of(self.group(process).and_then(|group| group.path.as_ref()))
+    }
+
+    /// Write the rules and presets to a file the user picks.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bundle = rules::Bundle {
+            rules: self.store.rules.clone(),
+            presets: self.settings.presets.clone(),
+        };
+        let folder = std::env::var_os("USERPROFILE")
+            .map(|home| std::path::PathBuf::from(home).join("Documents"))
+            .filter(|folder| folder.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let picked = cx.prompt_for_new_path(&folder, Some("Blurman rules.json"));
+        let on = On(cx.entity().downgrade());
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(path))) = picked.await else {
+                    return;
+                };
+                let result = serde_json::to_string_pretty(&bundle)
+                    .map_err(|err| err.to_string())
+                    .and_then(|text| std::fs::write(&path, text).map_err(|err| err.to_string()))
+                    .map(|_| {
+                        format!(
+                            "Saved {} rules and {} presets",
+                            bundle.rules.len(),
+                            bundle.presets.len()
+                        )
+                    })
+                    .map_err(|err| format!("Could not save: {err}"));
+                let _ = cx.update(|window, cx| on.send(Message::Exported(result), window, cx));
+            })
+            .detach();
+    }
+
+    /// Ask for a file saved by Back up (or `blurman export`) to add its rules and presets.
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Restore".into()),
+        });
+        let on = On(cx.entity().downgrade());
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = cx.update(|window, cx| on.send(Message::ImportFrom(path), window, cx));
+                }
+            })
+            .detach();
+    }
+
+    /// Add a back-up's rules and presets: a rule or preset with the same name is replaced.
+    fn import_from(&mut self, path: &std::path::Path) -> String {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => return format!("Could not read it: {err}"),
+        };
+        let bundle = match rules::parse_import(&text) {
+            Ok(imported) => imported.bundle,
+            Err(_) => return "That file is not a Blurman back-up".to_string(),
+        };
+        let (rule_count, preset_count) = (bundle.rules.len(), bundle.presets.len());
+        for rule in bundle.rules {
+            self.store.upsert(rule);
+        }
+        for preset in bundle.presets {
+            self.settings.save_preset(preset);
+        }
+        self.unsaved = false;
+        self.store.normalize();
+        if let Err(err) = rules::save(&self.store) {
+            return format!("Could not save rules: {err}");
+        }
+        ipc::signal(ipc::msg_reload());
+        if let Err(err) = self.save_settings_quietly() {
+            return format!("Could not save presets: {err}");
+        }
+        format!("Added {rule_count} rules and {preset_count} presets")
+    }
+
     /// Frosted apps, apps whose rule is off, and everything else that is open, each matching the
     /// search.
     pub(super) fn entries(&self) -> [Vec<Entry>; 3] {
@@ -1291,6 +1493,7 @@ impl Shell {
         let matches = |process: &str, title: &str| {
             needle.is_empty()
                 || process.to_lowercase().contains(&needle)
+                || self.display_name(process).to_lowercase().contains(&needle)
                 || title.to_lowercase().contains(&needle)
         };
         let mut lists: [Vec<Entry>; 3] = Default::default();
@@ -1301,6 +1504,7 @@ impl Shell {
                 continue;
             }
             lists[if rule.enabled { 0 } else { 1 }].push(Entry {
+                name: self.display_name(&rule.process),
                 process: rule.process.clone(),
                 subtitle: subtitle(group),
                 path: group.and_then(|group| group.path.clone()),
@@ -1313,6 +1517,7 @@ impl Shell {
                 continue;
             }
             lists[2].push(Entry {
+                name: self.display_name(&group.process),
                 process: group.process.clone(),
                 subtitle: subtitle(Some(group)),
                 path: group.path.clone(),
@@ -1324,7 +1529,7 @@ impl Shell {
     }
 
     /// Debug builds can open straight onto a screen, for checking it and for the README's
-    /// pictures: BLURMAN_UI_PAGE, BLURMAN_UI_SELECT (an app) and BLURMAN_UI_TAB.
+    /// pictures: BLURMAN_UI_PAGE and BLURMAN_UI_SELECT (an app, on the Apps page).
     fn debug_start(&mut self) {
         if !cfg!(debug_assertions) {
             return;
@@ -1336,18 +1541,13 @@ impl Shell {
                 "shortcuts" => Page::Shortcuts,
                 "auto-pause" => Page::AutoPause,
                 "settings" => Page::Settings,
-                _ => Page::Apps,
+                "apps" => Page::Apps,
+                _ => Page::Home,
             };
         }
         if let Some(process) = var("BLURMAN_UI_SELECT") {
             self.selected = Some(mapping::normalize_process(&process));
-        }
-        if let Some(tab) = var("BLURMAN_UI_TAB") {
-            self.tab = match tab.as_str() {
-                "finish" => Tab::Finish,
-                "behavior" => Tab::Behavior,
-                _ => Tab::Look,
-            };
+            self.page = Page::Apps;
         }
     }
 
@@ -1430,10 +1630,12 @@ impl Render for Shell {
         let compact = self.settings.appearance.compact_sidebar || narrow;
         let side_width = if compact { RAIL_WIDTH } else { SIDEBAR_WIDTH };
         let one_pane = width - side_width < ONE_PANE_BELOW;
+        self.content_width = width - side_width;
 
         let sidebar = self.sidebar(compact, narrow, &on, &p);
         let bar = self.main_bar(window.is_maximized(), &on, &p, cx);
         let page = match self.page {
+            Page::Home => self.home_page(&on, &p),
             Page::Apps => self.apps_page(one_pane, &on, &p, window, cx),
             Page::Presets => self.presets_page(&on, &p),
             Page::Shortcuts => self.shortcuts_page(&on, &p),
@@ -1466,8 +1668,8 @@ impl Render for Shell {
         if let Some(dialog) = self.dialog.clone() {
             root = root.child(self.dialog_view(&dialog, &on, &p, cx));
         }
-        if let Some(text) = &self.toast {
-            root = root.child(ui::toast(text, &p, on.click(Message::ToastDone)));
+        if let Some(toast) = &self.toast {
+            root = root.child(toast_view(toast, &on, &p));
         }
         // What the frame shows is complete only once everything is laid out, so it is written then.
         root.child(gpui::canvas(|_, _, _| drive::end_frame(), |_, _, _, _| {}).absolute().size_0())
@@ -1610,7 +1812,7 @@ impl Shell {
             .flex_col()
             .gap(px(2.0));
         let groups: [(&str, &[Page]); 3] = [
-            ("Glass", &[Page::Apps, Page::Presets]),
+            ("Glass", &[Page::Home, Page::Apps, Page::Presets]),
             ("Control", &[Page::Shortcuts, Page::AutoPause]),
             ("Blurman", &[Page::Settings]),
         ];
@@ -1644,15 +1846,18 @@ impl Shell {
             .flex_col()
             .child(head)
             .child(list)
-            .child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .p(px(10.0))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .child(self.status(compact, on, p)),
-            )
+            // Home says all this in its own card.
+            .when(self.page != Page::Home, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .p(px(10.0))
+                        .border_t_1()
+                        .border_color(p.border)
+                        .child(self.status(compact, on, p)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1790,12 +1995,6 @@ impl Shell {
         let cancel = ui::button("dialog-cancel", "Cancel", BtnKind::Secondary, true, p, on.click(Message::Dialog(false)));
         let main = |label: &str, kind: BtnKind| ui::button("dialog-ok", label, kind, true, p, on.click(Message::Dialog(true)));
         match dialog {
-            Dialog::DeleteRule(process) => ui::dialog(
-                &format!("Remove the rule for {process}?"),
-                vec![ui::words("The app goes back to normal. You can frost it again any time.", p)],
-                vec![cancel, main("Remove", BtnKind::Danger)],
-                p,
-            ),
             Dialog::DeleteAll => ui::dialog(
                 "Delete every rule?",
                 vec![ui::words(
@@ -1805,15 +2004,6 @@ impl Shell {
                 vec![cancel, main("Delete all", BtnKind::Danger)],
                 p,
             ),
-            Dialog::DeletePreset(index) => {
-                let name = self.settings.presets.get(*index).map(|preset| preset.name.clone()).unwrap_or_default();
-                ui::dialog(
-                    &format!("Delete {name}?"),
-                    vec![ui::words("Apps that use this look keep it.", p)],
-                    vec![cancel, main("Delete", BtnKind::Danger)],
-                    p,
-                )
-            }
             Dialog::Name(naming) => {
                 let (title, button) = match naming {
                     Naming::Rename(_) => ("Rename the preset", "Rename"),
@@ -1857,6 +2047,86 @@ impl Shell {
             }
         }
     }
+}
+
+/// A short message at the bottom of the window, and what Undo would put back.
+pub(super) struct Toast {
+    text: String,
+    undo: Option<Undo>,
+}
+
+pub(super) enum Undo {
+    Rule(Rule),
+    /// A preset, and where it was in the list.
+    Preset(usize, Preset),
+}
+
+/// The toast: its words, Undo when it has something to put back, and a close button.
+fn toast_view(toast: &Toast, on: &On, p: &Palette) -> AnyElement {
+    drive::text(&toast.text);
+    let hover = p.hover_bg;
+    let close = drive::pressable("Close the message", true, on.click(Message::ToastDone));
+    div()
+        .absolute()
+        .bottom(px(20.0))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("toast")
+                .occlude()
+                .min_w(px(280.0))
+                .max_w(px(560.0))
+                .h(px(44.0))
+                .pl(px(16.0))
+                .pr(px(6.0))
+                .rounded(px(12.0))
+                .bg(p.modal_bg)
+                .border_1()
+                .border_color(p.border_strong)
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(p.accent))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.0)).text_color(p.text).child(toast.text.clone()))
+                .when(toast.undo.is_some(), |d| {
+                    let undo = drive::pressable("Undo", true, on.click(Message::Undo));
+                    d.child(
+                        div()
+                            .id("toast-undo")
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.accent)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |e, w, cx| undo(e, w, cx))
+                            .child("Undo"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("toast-close")
+                        .size(px(30.0))
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(p.subtext)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |e, w, cx| close(e, w, cx))
+                        .child(glyph('\u{E711}', 10.0)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// Minimize, maximize and close, 36 px each and flush in the corner (Shellman's).

@@ -1,8 +1,9 @@
 //! The Apps page: every app in one list (frosted first, then switched off, then the rest of what
-//! is open), and the picked app's glass: a live preview, then Look, Finish and Behavior.
+//! is open), and the picked app's glass: a card with a live preview, then Look, Finish and
+//! Behavior one under another, so nothing hides behind a tab.
 
 use super::widgets::{self, glyph, Cards, Tone, PAGE_PAD};
-use super::window::{Entry, Message, Naming, On, Shell, Tab, FOCUSES, TINTS};
+use super::window::{Entry, Message, Naming, On, Shell, FOCUSES, TINTS};
 use crate::mapping::{self, BlurStyle, TintSource};
 use crate::rules::Rule;
 use blurman_ui::app_window::{self as ui, MenuItem};
@@ -171,9 +172,15 @@ impl Shell {
                             .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                             .text_color(p.text)
                             .truncate()
-                            .child(entry.process.clone()),
+                            .child(entry.name.clone()),
                     )
-                    .child(div().text_size(px(12.0)).text_color(p.subtext).truncate().child(entry.subtitle.clone())),
+                    .child(div().text_size(px(12.0)).text_color(p.subtext).truncate().child(
+                        if entry.name == entry.process {
+                            entry.subtitle.clone()
+                        } else {
+                            format!("{} · {}", entry.process, entry.subtitle)
+                        },
+                    )),
             )
             .when(entry.elevated, |d| d.child(widgets::tag("Admin", p)))
             .when_some(entry.enabled, |d, enabled| {
@@ -271,26 +278,26 @@ impl Shell {
                             .child(if rule.enabled { "Frosted" } else { "Off" }),
                     )
                     .child(div().w(px(6.0)))
-                    .child(ui::button(
+                    .child(self.copy_menu(&process, on, p))
+                    .child(widgets::glyph_button(
                         "remove-rule",
-                        "Remove rule…",
-                        BtnKind::Secondary,
+                        '\u{E74D}',
+                        "Remove",
+                        BtnKind::Ghost,
                         true,
                         p,
-                        on.click(Message::AskDelete),
+                        on.click(Message::DeleteRule),
                     ));
                 (
-                    format!("New {process} windows get this glass as they open. Changes show on its windows right away."),
+                    "New windows get this glass as they open. Changes show on its open windows right away.".to_string(),
                     actions,
                 )
             }
             None => (
-                format!(
-                    "Frost it to fade its windows and put glass behind them. New {process} windows get the same look as they open."
-                ),
+                "Frost it to fade its windows and put glass behind them. New windows get the same look as they open.".to_string(),
                 div().flex().items_center().gap(px(10.0)).child(ui::button(
                     "frost",
-                    &format!("Frost {process}"),
+                    "Frost it",
                     BtnKind::Primary,
                     !elevated,
                     p,
@@ -332,11 +339,19 @@ impl Shell {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(px(24.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.text)
-                                    .child(process.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(22.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.text)
+                                            .child(self.display_name(&process)),
+                                    )
+                                    .when(self.display_name(&process) != process, |d| {
+                                        d.child(div().text_size(px(12.0)).text_color(p.subtext).child(process.clone()))
+                                    }),
                             ),
                     )
                     .child(
@@ -370,40 +385,58 @@ impl Shell {
         let Some(rule) = rule else {
             return column(parts);
         };
-        let tab = match self.tab {
-            Tab::Look => 0,
-            Tab::Finish => 1,
-            Tab::Behavior => 2,
-        };
-        parts.push(
-            div()
-                .pt(px(4.0))
-                .flex()
-                .child(ui::choices(
-                    "tabs",
-                    "Tab",
-                    &["Look", "Finish", "Behavior"],
-                    tab,
-                    true,
-                    p,
-                    on.index(|index| {
-                        Message::Tab(match index {
-                            0 => Tab::Look,
-                            1 => Tab::Finish,
-                            _ => Tab::Behavior,
-                        })
-                    }),
-                ))
-                .into_any_element(),
-        );
         let mut cards = Cards::bare(p);
-        match self.tab {
-            Tab::Look => self.look_rows(&mut cards, rule, on, p),
-            Tab::Finish => self.finish_rows(&mut cards, rule, on, p),
-            Tab::Behavior => self.behavior_rows(&mut cards, rule, on, p, cx),
-        }
+        cards.heading("Look");
+        self.look_rows(&mut cards, rule, on, p);
+        cards.heading("Finish");
+        self.finish_rows(&mut cards, rule, on, p);
+        cards.heading("Behavior");
+        self.behavior_rows(&mut cards, rule, on, p, cx);
         parts.extend(cards.done());
         column(parts)
+    }
+
+    /// "Copy look to": this app's glass onto another app with a rule, or onto every frosted one.
+    fn copy_menu(&self, process: &str, on: &On, p: &Palette) -> AnyElement {
+        let others: Vec<_> = self
+            .store
+            .rules
+            .iter()
+            .filter(|rule| !rule.process.eq_ignore_ascii_case(process))
+            .map(|rule| rule.process.clone())
+            .collect();
+        let open = self.menu == Some("copy-look");
+        let mut items = Vec::new();
+        if others.len() > 1 {
+            let on = on.clone();
+            items.push(MenuItem::new("Every other frosted app", move |_, window, cx| {
+                on.send(Message::CopyLook(None), window, cx)
+            }));
+        }
+        for other in &others {
+            let on = on.clone();
+            let target = other.clone();
+            items.push(MenuItem::new(self.display_name(other), move |_, window, cx| {
+                on.send(Message::CopyLook(Some(target.clone())), window, cx)
+            }));
+        }
+        let button = div()
+            .id("copy-look-button")
+            .h(px(30.0))
+            .px(px(12.0))
+            .rounded(px(7.0))
+            .bg(p.surface0)
+            .border_1()
+            .border_color(if open { p.accent } else { p.border_strong })
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(13.0))
+            .text_color(p.text)
+            .child(glyph('\u{E8C8}', 12.0))
+            .child("Copy look to")
+            .child(div().text_size(px(10.0)).text_color(p.subtext).child("▾"));
+        ui::menu("copy-look", "Copy look to", button, items, open, !others.is_empty(), p, on.menu("copy-look"))
     }
 
     fn look_rows(&self, cards: &mut Cards, rule: &Rule, on: &On, p: &Palette) {
