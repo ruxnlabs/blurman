@@ -19,7 +19,8 @@ windows-numerics = "0.2"
 # parts (theme, titlebar, sidebar, cards, switches, sliders, menus, text input) are in
 # crates/blurman-ui, after Espalier's espalier-ui. No WinUI and no Windows App Runtime.
 blurman-ui = { path = "crates/blurman-ui" }
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "0.3.0", default-features = false }
 raw-window-handle = "0.6"
 windows = { version = "0.61", features = [
     "ApplicationModel",

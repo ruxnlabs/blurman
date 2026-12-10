@@ -9,7 +9,8 @@
 //! - `text_input`: a one-line text field;
 //! - `window_buttons`: the window's minimize, maximize and close buttons, drawn;
 //! - `window_placement`: a new window centred on the monitor under the pointer;
-//! - `drive`: a test script's way to read and press what a window shows (GPUI has no UI Automation).
+//! - `drive`: a test script's way to read and press what a window shows (none of it has UI
+//!   Automation roles yet).
 //!
 //! Blurman is a Windows program, so this is Windows only.
 

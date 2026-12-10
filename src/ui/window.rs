@@ -16,8 +16,8 @@ use blurman_ui::text_input::{self, Changed, Submitted, TextInput};
 use blurman_ui::{drive, window_placement, BackdropMode, Palette};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, img, px, AnyElement, App, AppContext, Application, ClickEvent, Context, CursorStyle, Div,
-    Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    div, img, px, AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, Div,
+    Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
@@ -304,7 +304,7 @@ pub fn run(shared: Arc<Shared>, startup: bool) -> Result<(), String> {
     let (events, inbox) = mpsc::channel::<Event>();
     let failed = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
     let failure = failed.clone();
-    Application::new().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         text_input::bind_keys(cx);
         if let Some(hwnd) = tray::start(events) {
             shared.ui_window.store(hwnd, Ordering::SeqCst);
@@ -356,7 +356,7 @@ pub fn run(shared: Arc<Shared>, startup: bool) -> Result<(), String> {
                 view
             },
         );
-        match opened {
+        cx.spawn(async move |cx| match opened.await {
             Ok(window) => {
                 let _ = window.update(cx, |shell, window, cx| {
                     shell.hwnd = hwnd_of(window);
@@ -369,9 +369,10 @@ pub fn run(shared: Arc<Shared>, startup: bool) -> Result<(), String> {
             }
             Err(err) => {
                 *failure.borrow_mut() = Some(err.to_string());
-                cx.quit();
+                cx.update(|cx| cx.quit());
             }
-        }
+        })
+        .detach();
     });
     tray::remove();
     let failure = failed.borrow_mut().take();
@@ -604,7 +605,8 @@ impl Shell {
                     self.page = Page::Apps;
                 }
                 let input = self.inputs.search.clone();
-                input.read(cx).focus(window);
+                let handle = input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
             }
             Message::Export => self.export(window, cx),
             Message::Import => self.import(window, cx),
@@ -692,7 +694,8 @@ impl Shell {
                     self.inputs.tint.update(cx, |i, cx| i.set_text(&tint.hex(), cx));
                     self.dialog = Some(Dialog::Tint);
                     let input = self.inputs.tint.clone();
-                    input.read(cx).focus(window);
+                    let handle = input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
                 }
             }
             Message::TintSwatch(color) => {
@@ -778,7 +781,8 @@ impl Shell {
                 self.inputs.name.update(cx, |i, cx| i.set_text(&name, cx));
                 self.dialog = Some(Dialog::Name(naming));
                 let input = self.inputs.name.clone();
-                input.read(cx).focus(window);
+                let handle = input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
             }
             Message::DeletePreset(index) => {
                 if index < self.settings.presets.len() {
@@ -791,7 +795,7 @@ impl Shell {
             Message::AskDeleteAll => self.dialog = Some(Dialog::DeleteAll),
             Message::Dialog(confirmed) => {
                 if let Some(dialog) = self.dialog.take() {
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                     if confirmed {
                         self.dialog_done(dialog, window, cx);
                     }
@@ -810,7 +814,7 @@ impl Shell {
                     // The effect thread lets its shortcuts go, so the keys reach the window.
                     self.shared.recording_shortcut.store(true, Ordering::SeqCst);
                     ipc::signal(ipc::msg_settings());
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                 }
             }
             Message::ClearShortcut(action) => {
@@ -1697,9 +1701,7 @@ impl Render for Shell {
 impl Shell {
     /// The title bar over the page: the page's name, a strip that moves the window, the page's
     /// tools (the Apps page's search and Pick a window), and the caption buttons flush in the
-    /// corner (Windows' hit-test areas, so Snap Layouts work). Those areas occlude: the root
-    /// tracks the focus, and a press it takes for the focus never reaches Windows, which then
-    /// neither moves the window nor minimizes or maximizes it.
+    /// corner (Windows' hit-test areas, so Snap Layouts work).
     fn main_bar(&self, maximized: bool, on: &On, p: &Palette, cx: &mut Context<Self>) -> Div {
         let title = self.page.title();
         drive::text(title);
@@ -1721,7 +1723,7 @@ impl Shell {
                     .whitespace_nowrap()
                     .child(title),
             )
-            .child(div().flex_1().min_w(px(24.0)).h_full().window_control_area(WindowControlArea::Drag).occlude());
+            .child(div().flex_1().min_w(px(24.0)).h_full().window_control_area(WindowControlArea::Drag));
         if self.page == Page::Apps {
             bar = bar.child(
                 div()
@@ -1795,7 +1797,6 @@ impl Shell {
                     .items_center()
                     .gap(px(8.0))
                     .window_control_area(WindowControlArea::Drag)
-                    .occlude()
                     .child(img(self.app_icon.clone()).size(px(16.0)).flex_shrink_0())
                     .child(
                         div()
@@ -2168,7 +2169,6 @@ fn caption_buttons(maximized: bool, p: &Palette) -> Div {
             .text_size(px(10.0))
             .text_color(p.subtext)
             .window_control_area(area)
-            .occlude()
             .child(sign)
     };
     let (hover, fg) = (p.hover_bg, p.text);
