@@ -55,6 +55,10 @@ const FADE_MS: u32 = 15;
 const PEEK_TIMER: usize = 5;
 const PEEK_MS: u32 = 30;
 /// Checks battery saver, Do not disturb, and the schedule while auto-pause is on.
+const DEPTH_TIMER: usize = 7;
+/// Shown, hidden and minimized windows change the depth stack; a burst restacks once, after this.
+const DEPTH_MS: u32 = 30;
+
 const CONDITIONS_TIMER: usize = 6;
 const CONDITIONS_MS: u32 = 2000;
 /// How long a reason must hold before it pauses. Windows turns Do not disturb on for a moment
@@ -204,6 +208,9 @@ struct Engine {
     pending_reason: Option<(String, Instant)>,
     /// Do not disturb or presentation mode as last read while another app was in front.
     quiet_seen: Option<String>,
+    /// Depth of field: glass in front of the windows behind the one you use.
+    depth: crate::depth::Depth,
+    depth_armed: bool,
 }
 
 pub fn run(shared: Arc<Shared>) {
@@ -244,6 +251,7 @@ pub fn run(shared: Arc<Shared>) {
                 Some(FADE_TIMER) => with_engine(Engine::fade_step),
                 Some(PEEK_TIMER) => with_engine(Engine::check_peek),
                 Some(CONDITIONS_TIMER) => with_engine(Engine::check_conditions),
+                Some(DEPTH_TIMER) => with_engine(Engine::depth_timer),
                 _ => {}
             }
             if message.message == reload {
@@ -332,6 +340,8 @@ impl Engine {
             auto_reason: None,
             pending_reason: None,
             quiet_seen: None,
+            depth: crate::depth::Depth::default(),
+            depth_armed: false,
         }
     }
 
@@ -392,6 +402,8 @@ impl Engine {
     }
 
     fn reconcile(&mut self) {
+        // Depth of field touches no other app's window, so it runs in a dry run too.
+        self.update_depth();
         if dry_run() {
             return;
         }
@@ -755,6 +767,20 @@ impl Engine {
 
     fn on_event(&mut self, event: u32, hwnd: HWND) {
         let key = hwnd.0 as isize;
+        if self.depth.on()
+            && matches!(
+                event,
+                EVENT_OBJECT_SHOW
+                    | EVENT_OBJECT_HIDE
+                    | EVENT_OBJECT_DESTROY
+                    | EVENT_OBJECT_CLOAKED
+                    | EVENT_OBJECT_UNCLOAKED
+                    | EVENT_SYSTEM_MINIMIZESTART
+                    | EVENT_SYSTEM_MINIMIZEEND
+            )
+        {
+            self.arm_depth();
+        }
         match event {
             EVENT_OBJECT_DESTROY => {
                 self.passed_over.remove(&key);
@@ -769,6 +795,7 @@ impl Engine {
             }
             EVENT_SYSTEM_FOREGROUND => {
                 self.stack_foreground(hwnd);
+                self.update_depth();
                 self.arm_settle();
                 self.note_focus(hwnd);
             }
@@ -931,6 +958,7 @@ impl Engine {
         };
         self.peeking = Some(combo);
         self.retarget_all();
+        self.update_depth();
         unsafe {
             let _ = SetTimer(Some(host), PEEK_TIMER, PEEK_MS, None);
         }
@@ -950,6 +978,7 @@ impl Engine {
             }
         }
         self.retarget_all();
+        self.update_depth();
     }
 
     /// Read settings.json again: register the shortcuts and start or stop watching for
@@ -973,6 +1002,8 @@ impl Engine {
             }
         }
         self.check_conditions();
+        self.depth.configure(&mut self.glass, self.settings.depth);
+        self.update_depth();
     }
 
     fn register_hotkeys(&mut self) {
@@ -1138,6 +1169,38 @@ impl Engine {
 
     /// Put the newly focused window's glass behind it with no DWM queries. The settle timer
     /// fixes size afterward. Querying frames here is what left a sharp frame on screen.
+    /// Restack depth of field's glass under the front windows, or hide it while paused or
+    /// peeking.
+    fn update_depth(&mut self) {
+        if !self.depth.on() {
+            return;
+        }
+        let active = !self.paused() && self.peeking.is_none();
+        self.depth.update(&mut self.glass, active);
+    }
+
+    fn arm_depth(&mut self) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        self.depth_armed = true;
+        unsafe {
+            let _ = SetTimer(Some(host), DEPTH_TIMER, DEPTH_MS, None);
+        }
+    }
+
+    fn depth_timer(&mut self) {
+        if self.depth_armed {
+            self.depth_armed = false;
+            if let Some(host) = self.host() {
+                unsafe {
+                    let _ = KillTimer(Some(host), DEPTH_TIMER);
+                }
+            }
+        }
+        self.update_depth();
+    }
+
     fn stack_foreground(&mut self, hwnd: HWND) {
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         let target = if root.0.is_null() { hwnd } else { root };
@@ -1184,6 +1247,7 @@ impl Engine {
             }
         }
         self.follow_changed();
+        self.update_depth();
     }
 
     /// Put a window back the way it was before Blurman touched it. An app that is not
@@ -1224,6 +1288,7 @@ impl Engine {
     }
 
     fn restore_all(&mut self) {
+        self.depth.close();
         let keys: Vec<isize> = self.tracked.keys().copied().collect();
         for hwnd in keys {
             self.drop_tracked(hwnd);

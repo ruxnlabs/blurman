@@ -8,6 +8,7 @@ use super::window::{Message, On, Page, Shell};
 use crate::rules::HotkeyAction;
 use blurman_ui::app_window as ui;
 use blurman_ui::components::BtnKind;
+use blurman_ui::slider::slider;
 use blurman_ui::{drive, Palette};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -17,11 +18,14 @@ use gpui::{
 
 /// How many of the apps open now Home suggests.
 const SUGGESTIONS: usize = 6;
+const SLIDER_WIDTH: f32 = 200.0;
 
 impl Shell {
     pub(super) fn home_page(&self, on: &On, p: &Palette) -> AnyElement {
         let column = (self.content_width - 2.0 * widgets::PAGE_PAD).min(widgets::PAGE_WIDTH);
-        let mut parts = vec![self.home_hero(on, p), self.home_tiles(column, on, p)];
+        let mut parts = vec![self.home_hero(on, p)];
+        parts.extend(self.depth_card(on, p));
+        parts.push(self.home_tiles(column, on, p));
 
         // The frosted apps (and those switched off), as cards.
         let ruled: Vec<_> = self.store.rules.iter().collect();
@@ -104,6 +108,60 @@ impl Shell {
             parts.push(ui::section(None, rows, p));
         }
         widgets::page("home", parts)
+    }
+
+    /// Depth of field: one switch, and its blur and dim while it is on.
+    fn depth_card(&self, on: &On, p: &Palette) -> Vec<AnyElement> {
+        let depth = self.settings.depth;
+        let mut cards = widgets::Cards::bare(p);
+        cards.heading("Depth of field");
+        cards.row(
+            "Blur the windows behind",
+            "The window you use stays sharp. The ones behind it go soft, more the further back they are, and come into focus when you click them.",
+            Some(ui::switch(
+                "depth",
+                "Depth of field",
+                depth.on,
+                true,
+                p,
+                on.bool(Message::Depth),
+            )),
+        );
+        if depth.on {
+            cards.row(
+                "Blur",
+                "How soft each layer back gets.",
+                Some(slider(
+                    "depth-blur",
+                    "Depth blur",
+                    depth.blur as i32,
+                    crate::mapping::BLUR_MIN as i32,
+                    super::window::DEPTH_BLUR_MAX as i32,
+                    "",
+                    SLIDER_WIDTH,
+                    true,
+                    p,
+                    on.int(Message::DepthBlur),
+                )),
+            );
+            cards.row(
+                "Dim",
+                "How much darker each layer back gets.",
+                Some(slider(
+                    "depth-dim",
+                    "Depth dim",
+                    depth.dim as i32,
+                    0,
+                    crate::rules::DEPTH_DIM_MAX as i32,
+                    "%",
+                    SLIDER_WIDTH,
+                    true,
+                    p,
+                    on.int(Message::DepthDim),
+                )),
+            );
+        }
+        cards.done()
     }
 
     /// The card at the top: what Blurman is doing, with Pause all or Resume, and Pick a window.

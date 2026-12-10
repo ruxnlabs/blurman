@@ -219,6 +219,31 @@ pub struct Settings {
     pub auto_pause: AutoPause,
     pub presets: Vec<Preset>,
     pub appearance: Appearance,
+    pub depth: Depth,
+}
+
+/// Depth of field: the window you use stays sharp, and the ones behind it blur, more the further
+/// back they are.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Depth {
+    pub on: bool,
+    /// Each layer's blur, as the Blur slider has it.
+    pub blur: u8,
+    /// How much each layer darkens, 0 to [`DEPTH_DIM_MAX`].
+    pub dim: u8,
+}
+
+pub const DEPTH_DIM_MAX: u8 = 40;
+
+impl Default for Depth {
+    fn default() -> Self {
+        Self {
+            on: false,
+            blur: 18,
+            dim: 12,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -229,6 +254,7 @@ impl Default for Settings {
             auto_pause: AutoPause::default(),
             presets: default_presets(),
             appearance: Appearance::default(),
+            depth: Depth::default(),
         }
     }
 }
