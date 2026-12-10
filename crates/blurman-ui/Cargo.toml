@@ -13,7 +13,7 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 raw-window-handle = "0.6"
 unicode-segmentation = "1"
 windows-sys = { version = "0.61", features = [

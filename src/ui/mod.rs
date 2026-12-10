@@ -165,7 +165,7 @@ pub fn with_fallback_fonts<E: gpui::Styled>(mut e: E, cx: &gpui::App) -> E {
                 .any(|f| f == "SF Pro Display")
         })
     });
-    let style = e.text_style().get_or_insert_with(Default::default);
+    let style = e.text_style();
     if sf_pro {
         style.font_family = Some("SF Pro Display".into());
     }

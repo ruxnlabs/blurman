@@ -115,6 +115,7 @@ pub fn preview(look: &Look, dark: bool, width: f32, height: f32, p: &Palette) ->
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(radius),
         spread_radius: px(-radius * 0.35),
+        inset: false,
     };
     let mut pane = div()
         .absolute()

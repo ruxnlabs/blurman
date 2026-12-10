@@ -1,7 +1,8 @@
 //! Driving a window from a test script, with nobody at the keyboard.
 //!
-//! GPUI's windows have no UI Automation (what screen readers use, and what the WinUI apps' test
-//! scripts pressed buttons through), so the windows drive themselves instead, only when
+//! GPUI's windows show UI Automation (what screen readers use, and what the WinUI apps' test
+//! scripts pressed buttons through) only for elements given a role, which these parts don't
+//! have yet, so the windows drive themselves instead, only when
 //! `BLURMAN_UI_DRIVE` names a file:
 //!
 //! - after each frame the window writes what it shows to `FILE.PID.state` (PID: this process's
