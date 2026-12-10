@@ -4,16 +4,19 @@ Frosted glass behind the Windows apps you pick. Chrome, Edge, Electron apps, Not
 
 <a href="https://apps.microsoft.com/detail/9NQ3GQNBM4LK"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="200"></a>
 
-![A Notepad window frosted by Blurman, with the wallpaper blurred behind it](docs/frosted.png)
+![A Notes window frosted by Blurman: its text stays sharp while the colors behind it blur](docs/frosted.png)
 
-<p align="center"><img src="docs/app.png" alt="The Blurman window: frosted apps with switches on the left, and the selected app's look on the right" width="880"></p>
+<p align="center"><img src="docs/depth.png" alt="Depth of field: the Blurman window sharp in front, and the windows behind it soft" width="880"></p>
 
 <p align="center">
-  <img src="docs/finish.png" alt="An app's Finish settings, with tint, saturation, and grain" width="436">
-  <img src="docs/presets.png" alt="The Presets page, with the six built-in looks" width="436">
+  <img src="docs/home.png" alt="The Home page: what Blurman is frosting, the depth of field switch, and your apps" width="436">
+  <img src="docs/app.png" alt="The Apps page: frosted apps on the left, and the selected app's glass on the right" width="436">
 </p>
 
-<p align="center"><img src="docs/settings.png" alt="The Settings page: theme, window glass, startup, and updates" width="880"></p>
+<p align="center">
+  <img src="docs/presets.png" alt="The Presets page, with the six built-in looks" width="436">
+  <img src="docs/settings.png" alt="The Settings page: theme, accent, backdrop, startup, and updates" width="436">
+</p>
 
 ## Features
 
