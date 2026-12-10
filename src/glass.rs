@@ -581,7 +581,7 @@ fn build_composition() -> windows::core::Result<Composition> {
 /// a tint laid over it, and grain on top.
 /// Every stage is in the graph from the start, so a slider never has to rebuild the brush.
 /// `source` makes the graph's two inputs, "backdrop" and "noise", for the compositor the graph is
-/// for: the system's for the glass behind apps, WinUI's for the window's preview.
+/// for (the system's, for the glass behind apps).
 pub(crate) fn frost_graph(
     source: &dyn Fn(&str) -> windows::core::Result<IGraphicsEffectSource>,
 ) -> windows::core::Result<IGraphicsEffectSource> {
@@ -718,8 +718,6 @@ pub(crate) const ANIMATABLE: [&str; 6] = [
     TINT_COLOR,
     GRAIN_OPACITY,
 ];
-
-pub(crate) const BLUR_PROPERTY: &str = BLUR_AMOUNT;
 
 /// One live property of the frost brush: a number, or a color as alpha, red, green, blue.
 pub(crate) enum FrostValue {

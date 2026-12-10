@@ -2,12 +2,12 @@
 
 use crate::mapping::Look;
 use crate::rules::HotkeyAction;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, PostThreadMessageW, SetForegroundWindow, ShowWindowAsync, SW_RESTORE, SW_SHOW,
+    IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, SW_RESTORE, SW_SHOW,
 };
 
 /// A slider change to apply on the panes already tracking `process`. Not a full reload.
@@ -49,8 +49,8 @@ pub struct Shared {
     pub host: AtomicIsize,
     /// The Blurman window while it is open, so a second launch or the tray can bring it forward.
     pub main_window: AtomicIsize,
-    /// The thread that runs the window and the tray, woken with `ui::WM_OPEN`.
-    pub ui_thread: AtomicU32,
+    /// The UI thread's hidden window (the tray icon's), sent `ui::WM_OPEN` and the like.
+    pub ui_window: AtomicIsize,
     /// Set by Exit in the tray menu: the next close quits instead of going to the tray.
     pub exiting: AtomicBool,
     /// Bumped whenever the rules file is reloaded, so the window can pick up outside edits.
@@ -83,7 +83,7 @@ impl Shared {
             fallback: AtomicBool::new(false),
             host: AtomicIsize::new(0),
             main_window: AtomicIsize::new(0),
-            ui_thread: AtomicU32::new(0),
+            ui_window: AtomicIsize::new(0),
             exiting: AtomicBool::new(false),
             rules_generation: AtomicU64::new(0),
             settings_generation: AtomicU64::new(0),
@@ -117,22 +117,24 @@ impl Shared {
 
     /// Ask the UI thread to bring the tray menu up to date with the rules file.
     pub fn sync_tray(&self) {
-        unsafe {
-            let _ = PostThreadMessageW(
-                self.ui_thread.load(Ordering::SeqCst),
-                crate::ui::WM_SYNC,
-                WPARAM(0),
-                LPARAM(0),
-            );
-        }
+        self.tell_ui(crate::ui::WM_SYNC);
     }
 
     /// Ask the UI thread to close Blurman, as the tray's Exit does.
     pub fn exit_app(&self) {
+        self.tell_ui(crate::ui::WM_EXIT);
+    }
+
+    /// Post `message` to the UI thread's hidden window, if it has one yet.
+    fn tell_ui(&self, message: u32) {
+        let hwnd = crate::target::hwnd_of(self.ui_window.load(Ordering::SeqCst));
+        if hwnd.0.is_null() {
+            return;
+        }
         unsafe {
-            let _ = PostThreadMessageW(
-                self.ui_thread.load(Ordering::SeqCst),
-                crate::ui::WM_EXIT,
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd),
+                message,
                 WPARAM(0),
                 LPARAM(0),
             );
@@ -173,18 +175,12 @@ impl Shared {
             .unwrap_or_default()
     }
 
-    /// Bring the Blurman window forward, or open it from the tray. Works from any thread.
+    /// Bring the Blurman window forward, or open it from the tray. Works from any thread. A window
+    /// in the tray is hidden, not closed: the UI thread shows it, so it knows it is on screen.
     pub fn show_window(&self) {
         let hwnd = crate::target::hwnd_of(self.main_window.load(Ordering::SeqCst));
-        if hwnd.0.is_null() {
-            unsafe {
-                let _ = PostThreadMessageW(
-                    self.ui_thread.load(Ordering::SeqCst),
-                    crate::ui::WM_OPEN,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+        if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            self.tell_ui(crate::ui::WM_OPEN);
             return;
         }
         unsafe {

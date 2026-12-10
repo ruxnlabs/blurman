@@ -10,7 +10,6 @@ mod ipc;
 mod mapping;
 mod package;
 mod picker;
-mod preview;
 mod rules;
 mod shared;
 mod system;

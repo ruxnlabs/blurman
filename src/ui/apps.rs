@@ -1,225 +1,255 @@
 //! The Apps page: every app in one list (frosted first, then switched off, then the rest of what
 //! is open), and the picked app's glass: a live preview, then Look, Finish and Behavior.
 
-use super::parts::*;
-use super::window::{Entry, MainWindow, Message, Naming, Tab, FOCUSES, TINTS};
+use super::widgets::{self, glyph, Cards, Tone};
+use super::window::{Entry, Message, Naming, On, Shell, Tab, FOCUSES, TINTS};
 use crate::mapping::{self, BlurStyle, TintSource};
 use crate::rules::Rule;
-use std::rc::Rc;
+use blurman_ui::app_window::{self as ui, MenuItem};
+use blurman_ui::components::BtnKind;
+use blurman_ui::slider::slider;
+use blurman_ui::{drive, Palette};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, AnyElement, Context, CursorStyle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+};
 use std::sync::atomic::Ordering;
-use windows_reactor::*;
 
-impl MainWindow {
-    pub(super) fn apps_page(&self, context: &ViewContext<Self>) -> View {
-        let header = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(16.0)
-            .children((
-                page_header(
-                    "Apps",
-                    "Frosted apps first, then the ones you switched off, then everything else that is open.",
-                )
-                .vertical_alignment(VerticalAlignment::Bottom),
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .vertical_alignment(VerticalAlignment::Bottom)
-                    .grid_column(1)
-                    .children((
-                        AutoSuggestBox::new()
-                            .width(240.0)
-                            .text(self.search.clone())
-                            .placeholder_text("Search apps")
-                            .query_icon(Icon::symbol(Symbol::Find))
-                            .on_text_changed(context.callback(Message::Search)),
-                        Button::new()
-                            .automation_name("Pick a window")
-                            .on_click(context.message(Message::PickWindow))
-                            .content(with_glyph("\u{E7C9}", "Pick a window")),
+/// The app list's width beside the editor.
+const LIST_WIDTH: f32 = 340.0;
+/// The widest the editor gets.
+const EDITOR_WIDTH: f32 = 760.0;
+const SLIDER_WIDTH: f32 = 200.0;
+
+impl Shell {
+    pub(super) fn apps_page(
+        &mut self,
+        one_pane: bool,
+        on: &On,
+        p: &Palette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = div()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(px(16.0))
+            .child(div().flex_1().min_w_0().child(widgets::page_header(
+                "Apps",
+                "Frosted apps first, then the ones you switched off, then everything else that is open.",
+                p,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_shrink_0()
+                    .child(widgets::field(&self.inputs.search, "Search apps", 220.0, p, cx))
+                    .child(widgets::glyph_button(
+                        "pick-window",
+                        '\u{E7C9}',
+                        "Pick a window",
+                        BtnKind::Secondary,
+                        true,
+                        p,
+                        on.click(Message::PickWindow),
                     )),
-            ));
+            );
+
+        // The list and the editor scroll on their own, so an app picked far down the list still
+        // has its sliders in view.
+        let scroll = |id: &'static str, content: AnyElement| {
+            div()
+                .id(id)
+                .h_full()
+                .overflow_y_scroll()
+                .child(div().pb(px(28.0)).child(content))
+        };
+        let panes = if one_pane {
+            // A narrow window shows one at a time: the list, or the picked app with a way back.
+            if self.selected.is_some() {
+                let back = widgets::glyph_button(
+                    "back",
+                    '\u{E72B}',
+                    "All apps",
+                    BtnKind::Ghost,
+                    true,
+                    p,
+                    on.click(Message::Back),
+                );
+                let editor = self.editor(on, p, cx);
+                div().flex_1().min_h_0().child(
+                    scroll(
+                        "editor",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .pr(px(12.0))
+                            .child(div().flex().child(back))
+                            .child(editor)
+                            .into_any_element(),
+                    )
+                    .w_full(),
+                )
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll("list", self.app_list(on, p)).w_full())
+            }
+        } else {
+            let editor = self.editor(on, p, cx);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .gap(px(24.0))
+                .child(
+                    scroll("list", self.app_list(on, p))
+                        .w(px(LIST_WIDTH))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    scroll("editor", div().pr(px(12.0)).child(editor).into_any_element())
+                        .flex_1()
+                        .min_w_0(),
+                )
+        };
+        div()
+            .size_full()
+            .px(px(28.0))
+            .pt(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(header)
+            .child(panes)
+            .into_any_element()
+    }
+
+    /// The apps, in a card: a heading over each part that has any.
+    fn app_list(&self, on: &On, p: &Palette) -> AnyElement {
         let lists = self.entries();
-        let mut list: Vec<View> = Vec::new();
-        for (index, (label, entries)) in ["Frosted", "Switched off", "Open now"]
-            .into_iter()
-            .zip(lists.iter())
-            .enumerate()
-        {
+        let mut parts: Vec<AnyElement> = Vec::new();
+        for (label, entries) in ["Frosted", "Switched off", "Open now"].into_iter().zip(lists.iter()) {
             if entries.is_empty() {
                 continue;
             }
-            list.push(
-                TextBlock::new()
-                    .text(format!("{label} · {}", entries.len()))
-                    .font_size(12.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .foreground(ThemeBrush::SecondaryText)
-                    .margin(Thickness::new(16.0, 14.0, 16.0, 4.0))
-                    .into(),
+            let heading = format!("{label} · {}", entries.len());
+            drive::text(&heading);
+            parts.push(
+                div()
+                    .px(px(8.0))
+                    .pt(px(12.0))
+                    .pb(px(4.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.subtext)
+                    .child(heading)
+                    .into_any_element(),
             );
-            let selected = self.selected.as_ref().and_then(|process| {
-                entries
-                    .iter()
-                    .position(|entry| entry.process.eq_ignore_ascii_case(process))
-            });
-            list.push(
-                ListView::new()
-                    .selection_mode(ListViewSelectionMode::Single)
-                    .selected_index(selected)
-                    .items(
-                        entries
-                            .iter()
-                            .map(|entry| {
-                                DataItem::new(entry.process.clone(), entry.process.clone())
-                                    .content(self.row(entry, context))
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                    .on_selection_changed(
-                        context.callback(move |pick: Option<usize>| Message::Select(index, pick)),
-                    )
-                    .into(),
+            for entry in entries {
+                parts.push(self.list_row(entry, on, p));
+            }
+        }
+        if parts.is_empty() {
+            let words = format!("No open app or rule matches “{}”.", self.search.trim());
+            parts.push(
+                div()
+                    .px(px(8.0))
+                    .py(px(20.0))
+                    .child(ui::caption(&words, p))
+                    .into_any_element(),
             );
         }
-        if list.is_empty() {
-            list.push(
-                caption(&format!(
-                    "No open app or rule matches “{}”.",
-                    self.search.trim()
-                ))
-                .margin(Thickness::new(16.0, 20.0, 16.0, 20.0))
-                .into(),
-            );
-        }
-        let list = card(
-            Thickness::new(0.0, 0.0, 0.0, 6.0),
-            StackPanel::new().children(list),
-        )
-        .vertical_alignment(VerticalAlignment::Top);
-        // The list and the editor scroll on their own, so an app picked far down the list still
-        // has its sliders in view. Each leaves room at the bottom, and the editor beside its
-        // scroll bar.
-        let scroll = |content: View, right: f64| {
-            ScrollViewer::new().content(
-                Border::new()
-                    .padding(Thickness::new(0.0, 0.0, right, 28.0))
-                    .content(content),
-            )
-        };
-        let panes: View = if self.one_pane() {
-            // A narrow window shows one at a time: the list, or the picked app with a way back.
-            if self.selected.is_some() {
-                let back = Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .automation_name("Back to all apps")
-                    .on_click(context.message(Message::Back))
-                    .content(with_glyph("\u{E72B}", "All apps"));
-                scroll(
-                    StackPanel::new()
-                        .spacing(12.0)
-                        .children((back, self.editor(context)))
-                        .into(),
-                    12.0,
-                )
-                .grid_row(1)
-                .into()
-            } else {
-                scroll(list.into(), 0.0).grid_row(1).into()
-            }
-        } else {
-            Grid::new()
-                .columns([GridLength::Pixel(340.0), GridLength::STAR])
-                .column_spacing(24.0)
-                .grid_row(1)
-                .children((
-                    scroll(list.into(), 0.0),
-                    scroll(self.editor(context), 12.0).grid_column(1),
-                ))
-                .into()
-        };
-        Border::new()
-            .padding(Thickness::new(32.0, 4.0, 32.0, 0.0))
-            .content(
-                Grid::new()
-                    .rows([GridLength::Auto, GridLength::STAR])
-                    .row_spacing(20.0)
-                    .children((header, panes)),
-            )
-            .into()
+        div()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .p(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(parts)
+            .into_any_element()
     }
 
-    fn row(&self, entry: &Entry, context: &ViewContext<Self>) -> View {
-        let words = StackPanel::new()
-            .vertical_alignment(VerticalAlignment::Center)
-            .grid_column(1)
-            .children((
-                TextBlock::new()
-                    .text(entry.process.clone())
-                    .text_trimming(TextTrimming::CharacterEllipsis),
-                TextBlock::new()
-                    .text(entry.subtitle.clone())
-                    .font_size(12.0)
-                    .foreground(ThemeBrush::SecondaryText)
-                    .text_trimming(TextTrimming::CharacterEllipsis),
-            ));
-        let tag: View = if entry.elevated {
-            admin_tag().grid_column(2).into()
-        } else {
-            Border::new().grid_column(2).into()
-        };
-        let switch: View = match entry.enabled {
-            Some(on) => {
-                let process = entry.process.clone();
-                ToggleSwitch::new()
-                    .is_on(on)
-                    .on_content("")
-                    .off_content("")
-                    .min_width(0.0)
-                    .automation_name(format!("Frost {}", entry.process))
-                    .on_toggled(
-                        context.callback(move |on: bool| Message::Enabled(process.clone(), on)),
+    fn list_row(&self, entry: &Entry, on: &On, p: &Palette) -> AnyElement {
+        let selected = self
+            .selected
+            .as_ref()
+            .is_some_and(|process| process.eq_ignore_ascii_case(&entry.process));
+        let press = drive::pressable(&entry.process, true, on.click(Message::Select(entry.process.clone())));
+        drive::text(&entry.subtitle);
+        let hover = p.hover_bg;
+        let process = entry.process.clone();
+        div()
+            .id(SharedString::from(format!("app-{}", entry.process)))
+            .w_full()
+            .min_h(px(52.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if selected { p.accent } else { gpui::rgba(0x00000000) })
+            .when(selected, |d| d.bg(p.accent_bg))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .cursor(CursorStyle::PointingHand)
+            .on_click(move |e, w, cx| press(e, w, cx))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(widgets::app_icon(self.icon_of(entry.path.as_ref()), 32.0, p))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(p.text)
+                            .truncate()
+                            .child(entry.process.clone()),
                     )
-                    .grid_column(3)
-                    .into()
-            }
-            None => Border::new().grid_column(3).into(),
-        };
-        Grid::new()
-            .columns([
-                GridLength::Pixel(40.0),
-                GridLength::STAR,
-                GridLength::Auto,
-                GridLength::Auto,
-            ])
-            .column_spacing(8.0)
-            .min_height(52.0)
-            .automation_name(format!("{}, {}", entry.process, entry.subtitle))
-            .children((
-                app_icon(self.icon_of(entry.path.as_ref()), 32.0)
-                    .vertical_alignment(VerticalAlignment::Center),
-                words,
-                tag,
-                switch,
-            ))
-            .into()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.subtext)
+                            .truncate()
+                            .child(entry.subtitle.clone()),
+                    ),
+            )
+            .when(entry.elevated, |d| d.child(widgets::tag("Admin", p)))
+            .when_some(entry.enabled, |d, enabled| {
+                d.child(ui::switch(
+                    &format!("frost-{process}"),
+                    &format!("Frost {process}"),
+                    enabled,
+                    true,
+                    p,
+                    on.bool(move |on| Message::Enabled(process.clone(), on)),
+                ))
+            })
+            .into_any_element()
     }
 
-    fn editor(&self, context: &ViewContext<Self>) -> View {
+    /// The picked app: what it is, and its glass, or a way to frost it.
+    fn editor(&self, on: &On, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(process) = self.selected.clone() else {
-            return StackPanel::new()
-                .spacing(8.0)
-                .margin(Thickness::new(0.0, 80.0, 0.0, 0.0))
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .children((
-                    glyph("\u{E71D}", 40.0)
-                        .foreground(ThemeBrush::SecondaryText)
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                    subtitle_text("Pick an app").horizontal_alignment(HorizontalAlignment::Center),
-                    caption("Choose an app on the left to frost it or change its glass.")
-                        .horizontal_alignment(HorizontalAlignment::Center),
-                ))
-                .into();
+            return widgets::empty_note(
+                '\u{E71D}',
+                "Pick an app",
+                "Choose an app on the left to frost it or change its glass.",
+                p,
+            );
         };
         let group = self.group(&process);
         let detail = match group {
@@ -228,582 +258,516 @@ impl MainWindow {
             None => format!("{process} · not running"),
         };
         let rule = self.store.rule(&process);
-        let toggle: View = match rule {
-            Some(rule) => {
-                let target = process.clone();
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(10.0)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(2)
-                    .children((
-                        TextBlock::new()
-                            .text(if rule.enabled { "Frosted" } else { "Off" })
-                            .vertical_alignment(VerticalAlignment::Center),
-                        ToggleSwitch::new()
-                            .is_on(rule.enabled)
-                            .on_content("")
-                            .off_content("")
-                            .min_width(0.0)
-                            .automation_name(format!("Frost {process}"))
-                            .on_toggled(
-                                context
-                                    .callback(move |on: bool| Message::Enabled(target.clone(), on)),
-                            ),
-                    ))
-                    .into()
-            }
-            None => Border::new().grid_column(2).into(),
-        };
-        let header = Grid::new()
-            .columns([GridLength::Pixel(62.0), GridLength::STAR, GridLength::Auto])
-            .children((
-                app_icon(
-                    self.icon_of(group.and_then(|group| group.path.as_ref())),
-                    48.0,
-                )
-                .vertical_alignment(VerticalAlignment::Center),
-                StackPanel::new()
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(1)
-                    .children((subtitle_text(&process), caption(&detail))),
-                toggle,
-            ));
-        let Some(rule) = rule else {
-            let elevated = group.is_some_and(|group| group.elevated);
-            let mut parts: Vec<View> = Vec::new();
-            if elevated {
-                parts.push(
-                    InfoBar::new()
-                        .title("Runs as administrator")
-                        .message(
-                            "Blurman can frost it only while Blurman runs as administrator too.",
-                        )
-                        .severity(InfoBarSeverity::Warning)
-                        .is_open(true)
-                        .is_closable(false)
-                        .into(),
-                );
-            }
-            parts.push(strong("Not frosted").into());
-            parts.push(
-                caption(&format!(
-                    "Frost it to fade its windows and put glass behind them. New {process} windows get the same look as they open."
+        drive::text(&process);
+        let toggle = rule.map(|rule| {
+            let target = process.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .text_size(px(13.0))
+                .child(if rule.enabled { "Frosted" } else { "Off" })
+                .child(ui::switch(
+                    "frost-selected",
+                    &format!("Frost {process}"),
+                    rule.enabled,
+                    true,
+                    p,
+                    on.bool(move |on| Message::Enabled(target.clone(), on)),
                 ))
-                .into(),
-            );
-            parts.push(
-                Button::new()
-                    .style(ButtonStyle::Accent)
-                    .is_enabled(!elevated)
-                    .on_click(context.message(Message::Frost(process.clone())))
-                    .content(format!("Frost {process}"))
-                    .into(),
-            );
-            parts.push(caption("You can change its look right after.").into());
-            return StackPanel::new()
-                .spacing(16.0)
-                .children((
-                    header,
-                    card(
-                        Thickness::new(24.0, 20.0, 24.0, 24.0),
-                        StackPanel::new().spacing(12.0).children(parts),
-                    ),
-                ))
-                .into();
-        };
-        let tabs = SelectorBar::new()
-            .items((
-                SelectorBarItem::new()
-                    .text("Look")
-                    .is_selected(self.tab == Tab::Look),
-                SelectorBarItem::new()
-                    .text("Finish")
-                    .is_selected(self.tab == Tab::Finish),
-                SelectorBarItem::new()
-                    .text("Behavior")
-                    .is_selected(self.tab == Tab::Behavior),
+        });
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .child(widgets::app_icon(
+                self.icon_of(group.and_then(|group| group.path.as_ref())),
+                48.0,
+                p,
             ))
-            .on_selected_text_changed(context.callback(Message::Tab));
-        let panel = match self.tab {
-            Tab::Look => self.look_rows(rule, context),
-            Tab::Finish => self.finish_rows(rule, context),
-            Tab::Behavior => self.behavior_rows(rule, context),
-        };
-        let remove = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(12.0)
-            .children((
-                Button::new()
-                    .content("Remove rule…")
-                    .on_click(context.message(Message::AskDelete))
-                    .content_dialog(
-                        ContentDialog::new()
-                            .title(format!("Remove the rule for {process}?"))
-                            .content(
-                                "The app goes back to normal. You can frost it again any time.",
-                            )
-                            .primary_button_text("Remove")
-                            .close_button_text("Cancel")
-                            .default_button(ContentDialogButton::Close)
-                            .is_open(self.asking_delete)
-                            .on_closed(context.callback(Message::DeleteClosed)),
-                    ),
-                caption(&format!(
-                    "{process} goes back to normal. Blurman asks first."
-                ))
-                .vertical_alignment(VerticalAlignment::Center),
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .truncate()
+                            .child(process.clone()),
+                    )
+                    .child(ui::caption(&detail, p)),
+            )
+            .children(toggle)
+            .into_any_element();
+
+        let elevated = group.is_some_and(|group| group.elevated);
+        let Some(rule) = rule else {
+            let mut parts = vec![header];
+            if elevated {
+                parts.push(widgets::notice(
+                    "Runs as administrator",
+                    "Blurman can frost it only while Blurman runs as administrator too.",
+                    Tone::Warning,
+                    p,
+                ));
+            }
+            drive::text("Not frosted");
+            let words = format!(
+                "Frost it to fade its windows and put glass behind them. New {process} windows get the same look as they open."
+            );
+            parts.push(ui::section(
+                None,
+                vec![div()
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("Not frosted"),
+                    )
+                    .child(ui::words(&words, p))
+                    .child(div().flex().child(ui::button(
+                        "frost",
+                        &format!("Frost {process}"),
+                        BtnKind::Primary,
+                        !elevated,
+                        p,
+                        on.click(Message::Frost(process.clone())),
+                    )))
+                    .child(ui::caption("You can change its look right after.", p))
+                    .into_any_element()],
+                p,
             ));
-        let mut parts: Vec<View> = vec![header.into()];
-        // Why a frosted app may not look frosted right now.
-        let note = |title: &str, words: &str| -> View {
-            InfoBar::new()
-                .title(title)
-                .message(words)
-                .severity(InfoBarSeverity::Warning)
-                .is_open(true)
-                .is_closable(false)
-                .into()
+            return column(parts);
         };
-        if group.is_some_and(|group| group.elevated) {
-            parts.push(note(
+
+        let mut parts = vec![header];
+        // Why a frosted app may not look frosted right now.
+        if elevated {
+            parts.push(widgets::notice(
                 "Runs as administrator",
                 "Blurman can frost it only while Blurman runs as administrator too.",
+                Tone::Warning,
+                p,
             ));
         } else if rule.enabled && group.is_some_and(|group| group.fullscreen) {
-            parts.push(note(
+            parts.push(widgets::notice(
                 "Fullscreen",
                 "Blurman leaves a window that covers the screen alone. It frosts again when it stops.",
+                Tone::Warning,
+                p,
             ));
         }
-        parts.push(self.preview_block(rule));
-        parts.push(tabs.into());
-        parts.push(card(Thickness::new(0.0, 0.0, 0.0, 0.0), panel).into());
-        parts.push(remove.into());
-        StackPanel::new()
-            .spacing(16.0)
-            .max_width(760.0)
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .children(parts)
-            .into()
+        parts.push(super::preview::preview(&rule.look, self.dark(), p));
+        let tab = match self.tab {
+            Tab::Look => 0,
+            Tab::Finish => 1,
+            Tab::Behavior => 2,
+        };
+        parts.push(
+            div()
+                .flex()
+                .child(ui::choices(
+                    "tabs",
+                    "Tab",
+                    &["Look", "Finish", "Behavior"],
+                    tab,
+                    true,
+                    p,
+                    on.index(|index| {
+                        Message::Tab(match index {
+                            0 => Tab::Look,
+                            1 => Tab::Finish,
+                            _ => Tab::Behavior,
+                        })
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let mut cards = Cards::bare(p);
+        match self.tab {
+            Tab::Look => self.look_rows(&mut cards, rule, on, p),
+            Tab::Finish => self.finish_rows(&mut cards, rule, on, p),
+            Tab::Behavior => self.behavior_rows(&mut cards, rule, on, p, cx),
+        }
+        parts.extend(cards.done());
+        parts.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(ui::button(
+                    "remove-rule",
+                    "Remove rule…",
+                    BtnKind::Secondary,
+                    true,
+                    p,
+                    on.click(Message::AskDelete),
+                ))
+                .child(ui::caption(&format!("{process} goes back to normal. Blurman asks first."), p))
+                .into_any_element(),
+        );
+        column(parts)
     }
 
-    fn look_rows(&self, rule: &Rule, context: &ViewContext<Self>) -> View {
+    fn look_rows(&self, cards: &mut Cards, rule: &Rule, on: &On, p: &Palette) {
         let look = rule.look;
         // Where this PC cannot draw the adjustable blur (Windows 10), Frost is system acrylic
         // too, and its slider sets how milky the glass is.
         let fallback = self.shared.fallback.load(Ordering::SeqCst);
         let acrylic = look.style == BlurStyle::Acrylic || fallback;
-        let preset = self
-            .settings
-            .presets
-            .iter()
-            .position(|preset| preset.look == look);
-        let naming = matches!(self.naming, Some(Naming::Save));
-        rows(vec![
-            row_under(
-                "Glass",
-                if fallback {
-                    "This PC cannot draw adjustable blur, so both use Windows' own milky glass."
-                } else {
-                    "Frost blurs what is behind the app. Acrylic is Windows' own milky glass."
-                },
-                RadioButtons::new()
-                    .automation_name("Glass")
-                    .width(260.0)
-                    .items_source(["Frost", "Acrylic"])
-                    .max_columns(2)
-                    .selected_index(Some(if look.style == BlurStyle::Acrylic {
-                        1
-                    } else {
-                        0
-                    }))
-                    .on_selection_changed(context.callback(Message::Style)),
-            ),
-            row(
+        cards.row_under(
+            "Glass",
+            if fallback {
+                "This PC cannot draw adjustable blur, so both use Windows' own milky glass."
+            } else {
+                "Frost blurs what is behind the app. Acrylic is Windows' own milky glass."
+            },
+            div()
+                .flex()
+                .child(ui::choices(
+                    "glass",
+                    "Glass",
+                    &["Frost", "Acrylic"],
+                    if look.style == BlurStyle::Acrylic { 1 } else { 0 },
+                    true,
+                    p,
+                    on.index(|index| {
+                        Message::Style(if index == 1 { BlurStyle::Acrylic } else { BlurStyle::Frost })
+                    }),
+                ))
+                .into_any_element(),
+        );
+        cards.row(
+            "Transparency",
+            "How much shows through. Text fades too, so it stops at 70%.",
+            Some(slider(
+                "transparency",
                 "Transparency",
-                "How much shows through. Text fades too, so it stops at 70%.",
-                slider(
-                    look.transparency,
-                    mapping::TRANSPARENCY_MIN,
-                    mapping::TRANSPARENCY_MAX,
-                    "%",
-                    "Transparency",
-                    context.callback(Message::Transparency),
+                look.transparency as i32,
+                mapping::TRANSPARENCY_MIN as i32,
+                mapping::TRANSPARENCY_MAX as i32,
+                "%",
+                SLIDER_WIDTH,
+                true,
+                p,
+                on.int(Message::Transparency),
+            )),
+        );
+        let blur_name = if acrylic { "Milkiness" } else { "Blur" };
+        cards.row(
+            blur_name,
+            if acrylic {
+                "How milky the acrylic is."
+            } else {
+                "How soft what shows through is."
+            },
+            Some(slider(
+                "blur",
+                blur_name,
+                look.blur as i32,
+                mapping::BLUR_MIN as i32,
+                mapping::BLUR_MAX as i32,
+                "",
+                SLIDER_WIDTH,
+                true,
+                p,
+                on.int(Message::Blur),
+            )),
+        );
+        // The preset this look is, if any; otherwise the drop-down says it is the app's own.
+        let presets = &self.settings.presets;
+        let current = presets.iter().position(|preset| preset.look == look);
+        let open = self.menu == Some("preset");
+        let shown = current
+            .map(|index| presets[index].name.clone())
+            .unwrap_or_else(|| "Your own look".to_string());
+        drive::text(&format!("choice: Preset = {shown}"));
+        let items = presets
+            .iter()
+            .enumerate()
+            .map(|(index, preset)| {
+                let on = on.clone();
+                MenuItem::new(preset.name.clone(), move |_, window, cx| {
+                    on.send(Message::Preset(index), window, cx)
+                })
+                .checked(current == Some(index))
+            })
+            .collect::<Vec<_>>();
+        let button = div()
+            .id("preset-button")
+            .h(px(30.0))
+            .min_w(px(180.0))
+            .max_w(px(260.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .bg(p.surface0)
+            .border_1()
+            .border_color(if open { p.accent } else { p.border_strong })
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(12.5))
+            .text_color(if current.is_some() { p.text } else { p.subtext })
+            .child(div().flex_1().min_w_0().truncate().child(shown))
+            .child(div().text_size(px(10.0)).text_color(p.subtext).child("▾"));
+        let enabled = !presets.is_empty();
+        cards.row(
+            "Preset",
+            "Start from a saved look, or save this one to use on other apps.",
+            Some(widgets::hstack(vec![
+                ui::menu("preset", "Preset", button, items, open, enabled, p, on.menu("preset")),
+                ui::button(
+                    "save-preset",
+                    "Save as preset…",
+                    BtnKind::Secondary,
+                    true,
+                    p,
+                    on.click(Message::AskName(Naming::Save)),
                 ),
-            ),
-            row(
-                if acrylic { "Milkiness" } else { "Blur" },
-                if acrylic {
-                    "How milky the acrylic is."
-                } else {
-                    "How soft what shows through is."
-                },
-                slider(
-                    look.blur,
-                    mapping::BLUR_MIN,
-                    mapping::BLUR_MAX,
-                    "",
-                    if acrylic { "Milkiness" } else { "Blur" },
-                    context.callback(Message::Blur),
-                ),
-            ),
-            row(
-                "Preset",
-                "Start from a saved look, or save this one to use on other apps.",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        ComboBox::new()
-                            .automation_name("Preset")
-                            .min_width(180.0)
-                            .items_source(
-                                self.settings
-                                    .presets
-                                    .iter()
-                                    .map(|preset| preset.name.clone()),
-                            )
-                            .selected_index(preset)
-                            .placeholder_text("Your own look")
-                            .on_selection_changed(context.callback(Message::Preset)),
-                        Button::new()
-                            .content("Save as preset…")
-                            .on_click(context.message(Message::AskName(Naming::Save)))
-                            .content_dialog(
-                                ContentDialog::new()
-                                    .title("Save as a preset")
-                                    .content(
-                                        TextBox::new()
-                                            .text(self.name_draft.clone())
-                                            .placeholder_text("Name")
-                                            .automation_name("Preset name")
-                                            .on_text_changed(context.callback(Message::NameDraft)),
-                                    )
-                                    .primary_button_text("Save")
-                                    .close_button_text("Cancel")
-                                    .default_button(ContentDialogButton::Primary)
-                                    .is_open(naming)
-                                    .on_closed(context.callback(Message::NameClosed)),
-                            ),
-                    )),
-            ),
-        ])
+            ])),
+        );
     }
 
-    fn finish_rows(&self, rule: &Rule, context: &ViewContext<Self>) -> View {
+    fn finish_rows(&self, cards: &mut Cards, rule: &Rule, on: &On, p: &Palette) {
         let finish = rule.look.finish;
         let source = TINTS
             .iter()
-            .position(|source| *source == finish.tint_source);
-        // The tint's color on its row, and how much of it shows on the next: side by side they
-        // leave the row's words no room in the editor's column.
-        let mut tint_controls: Vec<View> = vec![ComboBox::new()
-            .automation_name("Tint")
-            .min_width(150.0)
-            .items_source(["Your color", "Windows theme", "Accent color"])
-            .selected_index(source)
-            .on_selection_changed(context.callback(Message::TintSource))
-            .into()];
+            .position(|source| *source == finish.tint_source)
+            .unwrap_or(0);
+        let mut tint_controls = vec![ui::dropdown(
+            "tint-source",
+            "Tint",
+            &["Your color".to_string(), "Windows theme".to_string(), "Accent color".to_string()],
+            source,
+            true,
+            self.menu == Some("tint-source"),
+            p,
+            on.menu("tint-source"),
+            on.index(Message::TintSource),
+        )];
         if finish.tint_source == TintSource::Custom {
-            let color = Color::rgb(finish.tint.0, finish.tint.1, finish.tint.2);
-            let draft = Color::rgb(self.tint_draft.0, self.tint_draft.1, self.tint_draft.2);
+            let press = drive::pressable("Pick the tint color", true, on.click(Message::AskTint));
             tint_controls.push(
-                Button::new()
-                    .automation_name("Pick the tint color")
-                    .on_click(context.message(Message::AskTint))
-                    .content(
-                        Border::new()
-                            .width(20.0)
-                            .height(20.0)
-                            .corner_radius(4.0)
-                            .border_brush(ThemeBrush::CardStroke)
-                            .border_thickness(1.0)
-                            .background(color),
+                div()
+                    .id("tint-color")
+                    .size(px(30.0))
+                    .rounded(px(7.0))
+                    .bg(p.surface0)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.opacity(0.88))
+                    .on_click(move |e, w, cx| press(e, w, cx))
+                    .child(
+                        div()
+                            .size(px(18.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(super::window::rgb(finish.tint)),
                     )
-                    .content_dialog(
-                        ContentDialog::new()
-                            .title("Tint color")
-                            .content(
-                                ColorPicker::new()
-                                    .color(draft)
-                                    .is_alpha_enabled(false)
-                                    .on_color_changed(context.callback(Message::TintColor)),
-                            )
-                            .primary_button_text("Use it")
-                            .close_button_text("Cancel")
-                            .default_button(ContentDialogButton::Primary)
-                            .is_open(self.asking_tint)
-                            .on_closed(context.callback(Message::TintClosed)),
-                    )
-                    .into(),
+                    .into_any_element(),
             );
         }
         // Acrylic is Windows' own glass: it takes the tint's color and nothing else on this tab.
-        let plain =
-            rule.look.style == BlurStyle::Acrylic || self.shared.fallback.load(Ordering::SeqCst);
-        let mut items: Vec<View> = Vec::new();
+        let plain = rule.look.style == BlurStyle::Acrylic || self.shared.fallback.load(Ordering::SeqCst);
         if plain {
-            items.push(
-                Border::new()
-                    .padding(Thickness::new(16.0, 10.0, 16.0, 10.0))
-                    .content(warning(
+            cards.add(
+                div()
+                    .py(px(10.0))
+                    .child(widgets::warning(
                         "Acrylic uses only the tint's color. Saturation, milk, contrast and grain need Frost, on the Look tab.",
+                        p,
                     ))
-                    .into(),
+                    .into_any_element(),
             );
         }
-        items.extend(vec![
-            row(
-                "Tint",
-                "A color laid over the glass: one you pick, or the Windows theme or accent color.",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children(tint_controls),
-            ),
-            row(
-                "Tint amount",
-                "How much of the color shows. None at 0.",
-                slider(
-                    finish.tint_amount,
-                    0,
-                    mapping::TINT_MAX,
-                    "%",
-                    "Tint amount",
-                    context.callback(Message::TintAmount),
-                ),
-            ),
-            row(
+        cards.row(
+            "Tint",
+            "A color laid over the glass: one you pick, or the Windows theme or accent color.",
+            Some(widgets::hstack(tint_controls)),
+        );
+        let level = |id: &str, name: &str, value: u8, min: u8, max: u8, unit: &str, make: fn(i32) -> Message| {
+            slider(
+                id,
+                name,
+                value as i32,
+                min as i32,
+                max as i32,
+                unit,
+                SLIDER_WIDTH,
+                true,
+                p,
+                on.int(make),
+            )
+        };
+        cards.row(
+            "Tint amount",
+            "How much of the color shows. None at 0.",
+            Some(level("tint-amount", "Tint amount", finish.tint_amount, 0, mapping::TINT_MAX, "%", Message::TintAmount)),
+        );
+        cards.row(
+            "Saturation",
+            "Grey at 0, as it is at 100, vivid at 200.",
+            Some(level(
+                "saturation",
                 "Saturation",
-                "Grey at 0, as it is at 100, vivid at 200.",
-                slider(
-                    finish.saturation,
-                    mapping::SATURATION_MIN,
-                    mapping::SATURATION_MAX,
-                    "",
-                    "Saturation",
-                    context.callback(Message::Saturation),
-                ),
-            ),
-            row(
-                "Milk",
-                "Lifts what shows through to a bright, milky glass and keeps its color, for apps in light mode.",
-                slider(finish.milk, 0, mapping::MILK_MAX, "", "Milk", context.callback(Message::Milk)),
-            ),
-            row(
+                finish.saturation,
+                mapping::SATURATION_MIN,
+                mapping::SATURATION_MAX,
+                "",
+                Message::Saturation,
+            )),
+        );
+        cards.row(
+            "Milk",
+            "Lifts what shows through to a bright, milky glass and keeps its color, for apps in light mode.",
+            Some(level("milk", "Milk", finish.milk, 0, mapping::MILK_MAX, "", Message::Milk)),
+        );
+        cards.row(
+            "Adapt to light mode",
+            "While Windows apps are in light mode, glass with no milk of its own is shown milky, so a light app does not turn grey. Turn it off for an app that stays dark.",
+            Some(ui::switch(
+                "adapt-light",
                 "Adapt to light mode",
-                "While Windows apps are in light mode, glass with no milk of its own is shown milky, so a light app does not turn grey. Turn it off for an app that stays dark.",
-                switch(finish.adapt_light, "Adapt to light mode", context.callback(Message::AdaptLight)),
-            ),
-            row(
-                "Contrast",
-                "Punchier glass.",
-                slider(
-                    finish.contrast,
-                    0,
-                    mapping::CONTRAST_MAX,
-                    "",
-                    "Contrast",
-                    context.callback(Message::Contrast),
-                ),
-            ),
-            row(
-                "Grain",
-                "Fine noise, like real frosted glass. It shows on the app, not in the preview.",
-                slider(finish.grain, 0, mapping::GRAIN_MAX, "", "Grain", context.callback(Message::Grain)),
-            ),
-        ]);
-        rows(items)
+                finish.adapt_light,
+                true,
+                p,
+                on.bool(Message::AdaptLight),
+            )),
+        );
+        cards.row(
+            "Contrast",
+            "Punchier glass.",
+            Some(level("contrast", "Contrast", finish.contrast, 0, mapping::CONTRAST_MAX, "", Message::Contrast)),
+        );
+        cards.row(
+            "Grain",
+            "Fine noise, like real frosted glass. It shows on the app, not in the preview.",
+            Some(level("grain", "Grain", finish.grain, 0, mapping::GRAIN_MAX, "", Message::Grain)),
+        );
     }
 
-    fn behavior_rows(&self, rule: &Rule, context: &ViewContext<Self>) -> View {
-        let focus = FOCUSES.iter().position(|focus| *focus == rule.focus);
-        let chips = |titles: &[String], remove: fn(usize) -> Message, verb: &str| -> View {
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
-                .children(
-                    titles
-                        .iter()
-                        .enumerate()
-                        .map(|(index, title)| {
-                            Button::new()
-                                .automation_name(format!("{verb} {title}"))
-                                .on_click(context.message(remove(index)))
-                                .content(
-                                    StackPanel::new()
-                                        .orientation(Orientation::Horizontal)
-                                        .spacing(8.0)
-                                        .children((
-                                            TextBlock::new().text(title.clone()),
-                                            glyph("\u{E711}", 10.0)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                        )),
-                                )
-                                .into()
-                        })
-                        .collect::<Vec<View>>(),
-                )
-                .into()
+    fn behavior_rows(&self, cards: &mut Cards, rule: &Rule, on: &On, p: &Palette, cx: &mut Context<Self>) {
+        let focus = FOCUSES.iter().position(|focus| *focus == rule.focus).unwrap_or(0);
+        cards.row_under(
+            "While you use it",
+            "Lighter or solid while the app has focus, fading back to frosted when you move on.",
+            div()
+                .flex()
+                .child(ui::choices(
+                    "focus",
+                    "While you use it",
+                    &["Same", "Lighter", "Solid"],
+                    focus,
+                    true,
+                    p,
+                    on.index(Message::Focus),
+                ))
+                .into_any_element(),
+        );
+        let chips = |id: &str, titles: &[String], remove: fn(usize) -> Message, verb: &str| -> AnyElement {
+            let items = titles
+                .iter()
+                .enumerate()
+                .map(|(index, title)| {
+                    let press = drive::pressable(&format!("{verb} {title}"), true, on.click(remove(index)));
+                    let hover = p.hover_bg;
+                    div()
+                        .id(SharedString::from(format!("{id}-{index}")))
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .rounded(px(7.0))
+                        .bg(p.surface0)
+                        .border_1()
+                        .border_color(p.border_strong)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |e, w, cx| press(e, w, cx))
+                        .child(title.clone())
+                        .child(glyph('\u{E711}', 10.0).text_color(p.subtext))
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            widgets::hstack(items)
         };
-        let adder =
-            |draft: &str, on_text: fn(Rc<str>) -> Message, add: Message, label: &str| -> View {
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children((
-                        TextBox::new()
-                            .width(180.0)
-                            .text(draft.to_string())
-                            .placeholder_text("Title contains…")
-                            .automation_name(label)
-                            .on_text_changed(context.callback(on_text)),
-                        Button::new()
-                            .content("Add")
-                            .automation_name(format!("Add {}", label.to_lowercase()))
-                            .on_click(context.message(add)),
-                    ))
-                    .into()
-            };
-        rows(vec![
-            row_under(
-                "While you use it",
-                "Lighter or solid while the app has focus, fading back to frosted when you move on.",
-                RadioButtons::new()
-                    .automation_name("While you use it")
-                    .width(380.0)
-                    .items_source(["Same", "Lighter", "Solid"])
-                    .max_columns(3)
-                    .selected_index(focus)
-                    .on_selection_changed(context.callback(Message::Focus)),
-            ),
-            row_with(
-                "Only these windows",
-                "Frost only windows whose title has one of these words. Empty frosts every window. * stands for anything, and | goes between several.",
-                chips(&rule.only_titles, Message::RemoveOnly, "Stop limiting to"),
-                adder(
-                    &self.only_draft,
-                    Message::OnlyDraft,
-                    Message::AddOnly,
-                    "Title for only these windows",
+        let adder = |input: &gpui::Entity<blurman_ui::text_input::TextInput>,
+                     label: &str,
+                     add: Message,
+                     cx: &mut Context<Self>|
+         -> AnyElement {
+            widgets::hstack(vec![
+                widgets::field(input, label, 180.0, p, cx),
+                ui::button(
+                    &format!("add-{}", label.to_lowercase().replace(' ', "-")),
+                    "Add",
+                    BtnKind::Secondary,
+                    true,
+                    p,
+                    on.click(add),
                 ),
-            ),
-            row_with(
-                "Skip these windows",
-                "Leave windows with these words in their title solid, like every Chrome window except YouTube. Titles are checked again as they change.",
-                chips(&rule.skip_titles, Message::RemoveSkip, "Stop skipping"),
-                adder(&self.skip_draft, Message::SkipDraft, Message::AddSkip, "Title to skip"),
-            ),
-        ])
+            ])
+        };
+        let only = (
+            chips("only", &rule.only_titles, Message::RemoveOnly, "Stop limiting to"),
+            adder(&self.inputs.only, "Title for only these windows", Message::AddOnly, cx),
+        );
+        let skip = (
+            chips("skip", &rule.skip_titles, Message::RemoveSkip, "Stop skipping"),
+            adder(&self.inputs.skip, "Title to skip", Message::AddSkip, cx),
+        );
+        cards.row_with(
+            "Only these windows",
+            "Frost only windows whose title has one of these words. Empty frosts every window. * stands for anything, and | goes between several.",
+            under(only.0, only.1, !rule.only_titles.is_empty()),
+            None,
+        );
+        cards.row_with(
+            "Skip these windows",
+            "Leave windows with these words in their title solid, like every Chrome window except YouTube. Titles are checked again as they change.",
+            under(skip.0, skip.1, !rule.skip_titles.is_empty()),
+            None,
+        );
     }
+}
 
-    /// Sample shapes behind a pane of the app's glass (Blurman's own frost brush, drawn by WinUI),
-    /// with the app faded over the pane as much as its transparency says.
-    fn preview_block(&self, rule: &Rule) -> View {
-        let (desk, app_fill, line) = if self.dark() {
-            (
-                Color::rgb(0x22, 0x31, 0x4D),
-                Color::rgb(0x20, 0x20, 0x20),
-                Color::rgb(0x4A, 0x4F, 0x57),
-            )
-        } else {
-            (
-                Color::rgb(0xB9, 0xC9, 0xE4),
-                Color::rgb(0xFF, 0xFF, 0xFF),
-                Color::rgb(0xC9, 0xCE, 0xD6),
-            )
-        };
-        let ink = Color::rgb(0x1F, 0x29, 0x37);
-        let blob = |size: f64, color: Color| Ellipse::new().width(size).height(size).fill(color);
-        let bar = |width: f64, color: Color| {
-            Border::new()
-                .width(width)
-                .height(9.0)
-                .corner_radius(4.5)
-                .background(color)
-        };
-        let app = Border::new()
-            .grid_column(1)
-            .margin(Thickness::new(0.0, 22.0, 0.0, 0.0))
-            .corner_radius(8.0)
-            .background(app_fill)
-            .opacity(1.0 - rule.look.transparency as f64 / 100.0)
-            .padding(Thickness::new(16.0, 14.0, 16.0, 0.0))
-            .content(
-                StackPanel::new().spacing(10.0).children((
-                    Grid::new()
-                        .columns([GridLength::STAR, GridLength::Auto])
-                        .children((
-                            bar(64.0, line).horizontal_alignment(HorizontalAlignment::Left),
-                            bar(30.0, line).grid_column(1),
-                        )),
-                    bar(240.0, line).horizontal_alignment(HorizontalAlignment::Left),
-                    bar(180.0, line).horizontal_alignment(HorizontalAlignment::Left),
-                    bar(210.0, line).horizontal_alignment(HorizontalAlignment::Left),
-                )),
-            );
-        Border::new()
-            .height(150.0)
-            .corner_radius(7.0)
-            .border_brush(ThemeBrush::CardStroke)
-            .border_thickness(1.0)
-            .background(desk)
-            .automation_name(format!("Preview of the glass behind {}", rule.process))
-            .content(
-                Grid::new()
-                    .columns([
-                        GridLength::Star(1.0),
-                        GridLength::Star(4.0),
-                        GridLength::Star(1.0),
-                    ])
-                    .children((
-                        blob(120.0, Color::rgb(0xF5, 0x9E, 0x0B))
-                            .grid_column_span(2)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .vertical_alignment(VerticalAlignment::Top)
-                            .margin(Thickness::new(28.0, 8.0, 0.0, 0.0)),
-                        blob(96.0, Color::rgb(0x14, 0xB8, 0xA6))
-                            .grid_column(1)
-                            .horizontal_alignment(HorizontalAlignment::Center)
-                            .vertical_alignment(VerticalAlignment::Bottom)
-                            .margin(Thickness::new(80.0, 0.0, 0.0, 6.0)),
-                        blob(136.0, Color::rgb(0x8B, 0x5C, 0xF6))
-                            .grid_column(1)
-                            .grid_column_span(2)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .vertical_alignment(VerticalAlignment::Top)
-                            .margin(Thickness::new(0.0, 6.0, 20.0, 0.0)),
-                        bar(200.0, ink)
-                            .opacity(0.55)
-                            .grid_column(1)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .vertical_alignment(VerticalAlignment::Top)
-                            .margin(Thickness::new(30.0, 34.0, 0.0, 0.0)),
-                        bar(140.0, ink)
-                            .opacity(0.55)
-                            .grid_column(1)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .vertical_alignment(VerticalAlignment::Top)
-                            .margin(Thickness::new(60.0, 100.0, 0.0, 0.0)),
-                        // The glass: WinUI puts the preview's visual on this element.
-                        Grid::new()
-                            .element_ref(&self.preview_host)
-                            .grid_column(1)
-                            .margin(Thickness::new(0.0, 22.0, 0.0, 0.0)),
-                        app,
-                        Border::new()
-                            .grid_column_span(3)
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .vertical_alignment(VerticalAlignment::Bottom)
-                            .margin(Thickness::new(10.0, 0.0, 0.0, 8.0))
-                            .padding(Thickness::new(6.0, 0.0, 6.0, 1.0))
-                            .corner_radius(4.0)
-                            .background(ThemeBrush::CardBackground)
-                            .content(TextBlock::new().text("Preview").font_size(12.0)),
-                    )),
-            )
-            .into()
-    }
+/// A title list's chips (if it has any) over the field that adds more.
+fn under(chips: AnyElement, adder: AnyElement, any: bool) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .when(any, |d| d.child(chips))
+        .child(adder)
+        .into_any_element()
+}
+
+/// The editor's parts, one under the other, no wider than it gets.
+fn column(parts: Vec<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(px(EDITOR_WIDTH))
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .children(parts)
+        .into_any_element()
 }

@@ -1,0 +1,24 @@
+[package]
+name = "blurman-ui"
+description = "Blurman's GPUI interface in Guesthouse's look: its theme, components and window chrome."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# The same stack and look as Guesthouse's apps (its `shared/ui`) and Espalier's (`espalier-ui`,
+# which these parts come from): GPUI from crates.io, drawn by GPUI's own DirectX renderer, no WinUI
+# and no Windows App Runtime. The parts hold no app's model; Blurman's window (src/ui) draws its
+# pages from them.
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
+raw-window-handle = "0.6"
+unicode-segmentation = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
