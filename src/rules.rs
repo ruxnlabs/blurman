@@ -237,13 +237,14 @@ impl Default for Settings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Appearance {
-    /// "Windows" for the system accent, or the name of an accent the egui window offered. No
-    /// longer shown: the WinUI window follows the Windows accent color. Kept so files round-trip.
+    /// "blue", "mauve" or "lavender". Earlier windows saved "Windows" (the system accent) or the
+    /// egui window's names; those read as blue.
     pub accent: String,
     /// "windows" to follow the Windows app mode, or "light" or "dark".
     pub theme: String,
-    /// "mica", "mica-alt", or "acrylic". Files from the egui window may say "glass", "frosted",
-    /// or "solid"; read it through [`Appearance::glass`].
+    /// What shows behind the window: "frosted", "subtle" or "solid". Files from the WinUI and
+    /// egui windows say "mica", "mica-alt", "acrylic" or "glass"; read it through
+    /// [`Appearance::backdrop`].
     pub window: String,
     /// Show the sidebar as a rail of icons.
     pub compact_sidebar: bool,
@@ -252,22 +253,22 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            accent: "Windows".into(),
+            accent: "blue".into(),
             theme: "windows".into(),
-            window: "mica".into(),
+            window: "frosted".into(),
             compact_sidebar: false,
         }
     }
 }
 
 impl Appearance {
-    /// The window's glass: "mica", "mica-alt", or "acrylic". The egui window's "frosted" was one
-    /// acrylic sheet, so it stays acrylic; its "glass" and "solid" become Mica.
-    pub fn glass(&self) -> &'static str {
+    /// The window's backdrop: "frosted", "subtle" or "solid". WinUI's Mica Alt was the subtle
+    /// one; its Mica and Acrylic, and the egui window's glass, were frosted.
+    pub fn backdrop(&self) -> &'static str {
         match self.window.as_str() {
-            "mica-alt" => "mica-alt",
-            "acrylic" | "frosted" => "acrylic",
-            _ => "mica",
+            "subtle" | "mica-alt" => "subtle",
+            "solid" => "solid",
+            _ => "frosted",
         }
     }
 }
@@ -963,12 +964,18 @@ mod tests {
         assert!(settings.preset("subtle").is_some());
         // A file from before the window could be restyled opens with the look as it ships.
         assert_eq!(settings.appearance, Appearance::default());
-        assert_eq!(settings.appearance.glass(), "mica");
-        // The egui window's choices carry over.
-        for (old, new) in [("glass", "mica"), ("frosted", "acrylic"), ("solid", "mica")] {
+        assert_eq!(settings.appearance.backdrop(), "frosted");
+        // The WinUI and egui windows' choices carry over.
+        for (old, new) in [
+            ("mica", "frosted"),
+            ("mica-alt", "subtle"),
+            ("acrylic", "frosted"),
+            ("glass", "frosted"),
+            ("solid", "solid"),
+        ] {
             let file = format!(r#"{{"appearance":{{"window":"{old}"}}}}"#);
             let settings: Settings = serde_json::from_str(&file).unwrap();
-            assert_eq!(settings.appearance.glass(), new);
+            assert_eq!(settings.appearance.backdrop(), new);
         }
         let partly: Settings = serde_json::from_str(r#"{"appearance":{"accent":"Pink"}}"#).unwrap();
         assert_eq!(partly.appearance.accent, "Pink");

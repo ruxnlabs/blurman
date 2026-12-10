@@ -1,138 +1,120 @@
-//! Presets, Shortcuts, Auto-pause and Settings: Windows Settings-style rows in cards.
+//! Presets, Shortcuts, Auto-pause and Settings: setting rows in cards, as Guesthouse has them.
 
-use super::parts::*;
-use super::window::{MainWindow, Message, Naming, GLASSES, THEMES};
+use super::widgets::{self, Cards, Tone};
+use super::window::{Message, Naming, On, Shell, ACCENTS, THEMES};
 use crate::mapping::{self, BlurStyle, Look, TintSource};
 use crate::rules::{self, HotkeyAction};
-use windows_reactor::*;
+use blurman_ui::app_window as ui;
+use blurman_ui::components::BtnKind;
+use blurman_ui::{drive, BackdropMode, Palette};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, AnyElement, Context, CursorStyle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled,
+};
 
-impl MainWindow {
-    pub(super) fn presets_page(&self, context: &ViewContext<Self>) -> View {
-        let header = page_header(
+impl Shell {
+    pub(super) fn presets_page(&self, on: &On, p: &Palette) -> AnyElement {
+        let mut cards = Cards::new(
             "Presets",
             "Saved looks you can put on any app. Save one from an app's Look tab.",
+            p,
         );
         if self.settings.presets.is_empty() {
-            return page_frame(
-                StackPanel::new().spacing(22.0).children((
-                    header,
-                    card(
-                        Thickness::new(24.0, 32.0, 24.0, 32.0),
-                        StackPanel::new()
-                            .spacing(8.0)
-                            .horizontal_alignment(HorizontalAlignment::Center)
-                            .children((
-                                glyph("\u{E734}", 32.0)
-                                    .foreground(ThemeBrush::SecondaryText)
-                                    .horizontal_alignment(HorizontalAlignment::Center),
-                                strong("No presets")
-                                    .horizontal_alignment(HorizontalAlignment::Center),
-                                caption("Open an app on the Apps page and use Save as preset.")
-                                    .horizontal_alignment(HorizontalAlignment::Center),
-                                Button::new()
-                                    .content("Add the built-in presets back")
-                                    .horizontal_alignment(HorizontalAlignment::Center)
-                                    .margin(Thickness::new(0.0, 8.0, 0.0, 0.0))
-                                    .on_click(context.message(Message::RestorePresets)),
-                            )),
-                    ),
-                )),
+            cards.add(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(widgets::empty_note(
+                        '\u{E734}',
+                        "No presets",
+                        "Open an app on the Apps page and use Save as preset.",
+                        p,
+                    ))
+                    .child(div().pb(px(28.0)).child(ui::button(
+                        "restore-presets",
+                        "Add the built-in presets back",
+                        BtnKind::Secondary,
+                        true,
+                        p,
+                        on.click(Message::RestorePresets),
+                    )))
+                    .into_any_element(),
             );
+            return widgets::page("presets", cards.done());
         }
         // "Use on" puts a preset on the app picked on the Apps page.
         let target = self
             .selected
             .clone()
             .filter(|process| self.store.rule(process).is_some());
-        let rows = self
-            .settings
-            .presets
-            .iter()
-            .enumerate()
-            .map(|(index, preset)| {
-                let mut buttons: Vec<View> = Vec::new();
-                if let Some(process) = &target {
-                    buttons.push(
-                        Button::new()
-                            .content(format!("Use on {process}"))
-                            .automation_name(format!("Use {} on {process}", preset.name))
-                            .on_click(context.message(Message::ApplyPreset(index)))
-                            .into(),
-                    );
-                }
-                let renaming = self.naming == Some(Naming::Rename(index));
-                buttons.push(
-                    Button::new()
-                        .content("Rename…")
-                        .automation_name(format!("Rename {}", preset.name))
-                        .on_click(context.message(Message::AskName(Naming::Rename(index))))
-                        .content_dialog(
-                            ContentDialog::new()
-                                .title("Rename the preset")
-                                .content(
-                                    TextBox::new()
-                                        .text(if renaming {
-                                            self.name_draft.clone()
-                                        } else {
-                                            preset.name.clone()
-                                        })
-                                        .automation_name("Preset name")
-                                        .on_text_changed(context.callback(Message::NameDraft)),
-                                )
-                                .primary_button_text("Rename")
-                                .close_button_text("Cancel")
-                                .default_button(ContentDialogButton::Primary)
-                                .is_open(renaming)
-                                .on_closed(context.callback(Message::NameClosed)),
-                        )
-                        .into(),
-                );
-                buttons.push(
-                    Button::new()
-                        .content("Delete…")
-                        .automation_name(format!("Delete {}", preset.name))
-                        .on_click(context.message(Message::AskDeletePreset(index)))
-                        .content_dialog(
-                            ContentDialog::new()
-                                .title(format!("Delete {}?", preset.name))
-                                .content("Apps that use this look keep it.")
-                                .primary_button_text("Delete")
-                                .close_button_text("Cancel")
-                                .default_button(ContentDialogButton::Close)
-                                .is_open(self.asking_delete_preset == Some(index))
-                                .on_closed(context.callback(Message::DeletePresetClosed)),
-                        )
-                        .into(),
-                );
-                Border::new()
-                    .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
-                    .content(
-                        Grid::new()
-                            .columns([GridLength::Pixel(56.0), GridLength::STAR, GridLength::Auto])
-                            .column_spacing(12.0)
-                            .children((
-                                swatch(&preset.look),
-                                StackPanel::new()
-                                    .grid_column(1)
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .children((
-                                        strong(&preset.name),
-                                        caption(&preset_summary(&preset.look)),
-                                    )),
-                                StackPanel::new()
-                                    .grid_column(2)
-                                    .orientation(Orientation::Horizontal)
-                                    .spacing(8.0)
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .children(buttons),
-                            )),
+        cards.heading("Your presets");
+        for (index, preset) in self.settings.presets.iter().enumerate() {
+            let mut buttons = Vec::new();
+            if let Some(process) = &target {
+                buttons.push(ui::button(
+                    &format!("use-{index}"),
+                    &format!("Use on {process}"),
+                    BtnKind::Secondary,
+                    true,
+                    p,
+                    on.click(Message::ApplyPreset(index)),
+                ));
+            }
+            buttons.push(ui::button_named(
+                &format!("rename-{index}"),
+                "Rename…",
+                &format!("Rename {}", preset.name),
+                BtnKind::Secondary,
+                true,
+                p,
+                on.click(Message::AskName(Naming::Rename(index))),
+            ));
+            buttons.push(ui::button_named(
+                &format!("delete-{index}"),
+                "Delete…",
+                &format!("Delete {}", preset.name),
+                BtnKind::Secondary,
+                true,
+                p,
+                on.click(Message::AskDeletePreset(index)),
+            ));
+            drive::text(&preset.name);
+            let summary = preset_summary(&preset.look);
+            drive::text(&summary);
+            let first = index == 0;
+            cards.add(
+                div()
+                    .w_full()
+                    .py(px(12.0))
+                    .when(!first, |d| d.border_t_1().border_color(p.border))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(swatch(&preset.look, p))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(preset.name.clone()),
+                            )
+                            .child(ui::caption(&summary, p)),
                     )
-                    .into()
-            })
-            .collect::<Vec<View>>();
-        let mut parts: Vec<View> = vec![header.into(), section("Your presets", rows)];
-        // Built-in presets that were deleted, or that a newer Blurman added since this list
-        // was first made.
+                    .child(div().flex_shrink_0().flex().items_center().gap(px(8.0)).children(buttons))
+                    .into_any_element(),
+            );
+        }
+        // Built-in presets that were deleted, or that a newer Blurman added since this list was
+        // first made.
         let missing = self.settings.missing_presets();
         if !missing.is_empty() {
             let names = missing
@@ -140,323 +122,334 @@ impl MainWindow {
                 .map(|preset| preset.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            parts.push(section(
-                "Built-in presets",
-                vec![row(
+            cards.heading("Built-in presets");
+            cards.row(
+                "Add the built-in presets back",
+                &format!("Not in your list: {names}. Your own presets stay as they are."),
+                Some(ui::button_named(
+                    "restore-presets",
+                    "Add them",
                     "Add the built-in presets back",
-                    &format!("Not in your list: {names}. Your own presets stay as they are."),
-                    Button::new()
-                        .content("Add them")
-                        .automation_name("Add the built-in presets back")
-                        .on_click(context.message(Message::RestorePresets)),
-                )],
-            ));
+                    BtnKind::Secondary,
+                    true,
+                    p,
+                    on.click(Message::RestorePresets),
+                )),
+            );
         }
-        page_frame(
-            StackPanel::new()
-                .spacing(22.0)
-                .max_width(1000.0)
-                .children(parts),
-        )
+        widgets::page("presets", cards.done())
     }
 
-    pub(super) fn shortcuts_page(&self, context: &ViewContext<Self>) -> View {
+    pub(super) fn shortcuts_page(&self, on: &On, p: &Palette) -> AnyElement {
         let hotkeys = &self.settings.hotkeys;
         let problems = self.shared.hotkey_problems.get();
-        let mut items = vec![row(
+        let mut cards = Cards::new("Shortcuts", "Click a shortcut, then press the new keys.", p);
+        cards.heading("Shortcuts");
+        cards.row(
             "Use shortcuts",
             "Keys that work from any app, even while Blurman is in the tray.",
-            switch(
-                hotkeys.enabled,
+            Some(ui::switch(
+                "use-shortcuts",
                 "Use shortcuts",
-                context.callback(Message::UseShortcuts),
-            ),
-        )];
+                hotkeys.enabled,
+                true,
+                p,
+                on.bool(Message::UseShortcuts),
+            )),
+        );
         for action in HotkeyAction::ALL {
             let current = hotkeys.get(action).to_string();
             let recording = self.recording == Some(action);
-            let mut record = Button::new()
-                .min_width(140.0)
-                .is_enabled(hotkeys.enabled)
-                .automation_name(format!("Shortcut for {}", action.label()))
-                .on_click(context.message(Message::Record(action)))
-                .content(if recording {
-                    "Press keys…".to_string()
-                } else if current.is_empty() {
-                    "Not set".to_string()
-                } else {
-                    current.clone()
-                });
-            if recording {
-                record = record.style(ButtonStyle::Accent);
-            }
-            let mut controls: Vec<View> = Vec::new();
+            let mut controls = Vec::new();
             if !current.is_empty() {
-                controls.push(
-                    Button::new()
-                        .style(ButtonStyle::Subtle)
-                        .is_enabled(hotkeys.enabled)
-                        .automation_name(format!("Turn off the shortcut for {}", action.label()))
-                        .on_click(context.message(Message::ClearShortcut(action)))
-                        .content("Clear")
-                        .into(),
-                );
+                controls.push(ui::button_named(
+                    &format!("clear-{}", action.label()),
+                    "Clear",
+                    &format!("Turn off the shortcut for {}", action.label()),
+                    BtnKind::Ghost,
+                    hotkeys.enabled,
+                    p,
+                    on.click(Message::ClearShortcut(action)),
+                ));
             }
-            controls.push(record.into());
+            let shown = if recording {
+                "Press keys…".to_string()
+            } else if current.is_empty() {
+                "Not set".to_string()
+            } else {
+                current.clone()
+            };
+            controls.push(
+                div()
+                    .min_w(px(140.0))
+                    .flex()
+                    .justify_end()
+                    .child(ui::button_named(
+                        &format!("record-{}", action.label()),
+                        &shown,
+                        &format!("Shortcut for {}", action.label()),
+                        if recording { BtnKind::Primary } else { BtnKind::Secondary },
+                        hotkeys.enabled,
+                        p,
+                        on.click(Message::Record(action)),
+                    ))
+                    .into_any_element(),
+            );
             let problem = problems
                 .iter()
                 .find(|(known, _)| *known == action)
                 .map(|(_, problem)| problem.clone())
                 .filter(|_| hotkeys.enabled);
-            let under: View = match (&problem, recording) {
-                (_, true) => {
-                    caption("Press the new keys. Esc keeps the old ones; Backspace turns it off.")
-                        .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
-                        .into()
-                }
-                (Some(problem), false) => warning(problem)
-                    .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
-                    .into(),
-                (None, false) => Border::new().into(),
-            };
-            items.push(row_with(
-                action.label(),
-                action_detail(action),
-                under,
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .children(controls)
-                    .into(),
-            ));
+            let right = Some(widgets::hstack(controls));
+            match (&problem, recording) {
+                (_, true) => cards.row_with(
+                    action.label(),
+                    action_detail(action),
+                    ui::caption("Press the new keys. Esc keeps the old ones; Backspace turns it off.", p),
+                    right,
+                ),
+                (Some(problem), false) => cards.row_with(
+                    action.label(),
+                    action_detail(action),
+                    widgets::warning(problem, p),
+                    right,
+                ),
+                (None, false) => cards.row(action.label(), action_detail(action), right),
+            }
         }
-        page_frame(StackPanel::new().spacing(22.0).max_width(1000.0).children((
-            page_header(
-                "Shortcuts",
-                "Click a shortcut, then press the new keys.",
-            ),
-            section("Shortcuts", items),
-            caption(
-                "A shortcut needs Ctrl, Alt or Win, so it never gets in the way of typing. F-keys work alone.",
-            ),
-        )))
+        cards.between(ui::caption(
+            "A shortcut needs Ctrl, Alt or Win, so it never gets in the way of typing. F-keys work alone.",
+            p,
+        ));
+        widgets::page("shortcuts", cards.done())
     }
 
-    pub(super) fn auto_pause_page(&self, context: &ViewContext<Self>) -> View {
+    pub(super) fn auto_pause_page(&self, on: &On, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let auto = &self.settings.auto_pause;
-        let now: View = match self.shared.auto_paused.get() {
-            Some(reason) => InfoBar::new()
-                .title("Auto-paused")
-                .message(format!(
-                    "{reason}. Every app is back to normal until that ends."
-                ))
-                .severity(InfoBarSeverity::Warning)
-                .is_open(true)
-                .is_closable(false)
-                .into(),
-            None => InfoBar::new()
-                .message("Not auto-paused right now.")
-                .severity(InfoBarSeverity::Informational)
-                .is_open(true)
-                .is_closable(false)
-                .into(),
-        };
-        let times = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(8.0)
-            .margin(Thickness::new(0.0, 10.0, 0.0, 0.0))
-            .children((
-                TextBox::new()
-                    .width(90.0)
-                    .text(self.from_draft.clone().unwrap_or_else(|| auto.from.clone()))
-                    .placeholder_text("22:00")
-                    .automation_name("From")
-                    .on_text_changed(context.callback(Message::From)),
-                TextBlock::new()
-                    .text("and")
-                    .vertical_alignment(VerticalAlignment::Center),
-                TextBox::new()
-                    .width(90.0)
-                    .text(
-                        self.until_draft
-                            .clone()
-                            .unwrap_or_else(|| auto.until.clone()),
-                    )
-                    .placeholder_text("07:00")
-                    .automation_name("Until")
-                    .on_text_changed(context.callback(Message::Until)),
-            ));
+        let mut cards = Cards::new(
+            "Auto-pause",
+            "While one of these is true, every app is back to normal. Your rules stay as they are, and apps frost again when it ends.",
+            p,
+        );
+        cards.between(match self.shared.auto_paused.get() {
+            Some(reason) => widgets::notice(
+                "Auto-paused",
+                &format!("{reason}. Every app is back to normal until that ends."),
+                Tone::Warning,
+                p,
+            ),
+            None => widgets::notice("", "Not auto-paused right now.", Tone::Info, p),
+        });
+        cards.heading("Pause on its own");
+        cards.row(
+            "While battery saver is on",
+            "Saves the little power the glass uses.",
+            Some(ui::switch(
+                "battery-saver",
+                "While battery saver is on",
+                auto.battery_saver,
+                true,
+                p,
+                on.bool(Message::BatterySaver),
+            )),
+        );
+        cards.row(
+            "During Do not disturb or presentation mode",
+            "Includes the Do not disturb Windows turns on for games and full-screen video.",
+            Some(ui::switch(
+                "quiet",
+                "During Do not disturb or presentation mode",
+                auto.quiet,
+                true,
+                p,
+                on.bool(Message::Quiet),
+            )),
+        );
+        let times = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(widgets::field(&self.inputs.from, "From", 90.0, p, cx))
+            .child(div().text_size(px(13.0)).text_color(p.text).child("and"))
+            .child(widgets::field(&self.inputs.until, "Until", 90.0, p, cx));
         // A time still being typed is not saved yet: say what a whole one looks like.
-        let typing = self.from_draft.is_some() || self.until_draft.is_some();
-        let times: View = if typing {
-            StackPanel::new()
-                .children((
-                    times,
-                    warning("Type a time like 22:00. Until then the last one is kept.")
-                        .margin(Thickness::new(0.0, 6.0, 0.0, 0.0)),
+        let under = if self.typing_time {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(times)
+                .child(widgets::warning(
+                    "Type a time like 22:00. Until then the last one is kept.",
+                    p,
                 ))
-                .into()
+                .into_any_element()
         } else {
-            times.into()
+            times.into_any_element()
         };
-        page_frame(StackPanel::new().spacing(22.0).max_width(1000.0).children((
-            page_header(
-                "Auto-pause",
-                "While one of these is true, every app is back to normal. Your rules stay as they are, and apps frost again when it ends.",
-            ),
-            now,
-            section(
-                "Pause on its own",
-                vec![
-                    row(
-                        "While battery saver is on",
-                        "Saves the little power the glass uses.",
-                        switch(auto.battery_saver, "While battery saver is on", context.callback(Message::BatterySaver)),
-                    ),
-                    row(
-                        "During Do not disturb or presentation mode",
-                        "Includes the Do not disturb Windows turns on for games and full-screen video.",
-                        switch(auto.quiet, "During Do not disturb or presentation mode", context.callback(Message::Quiet)),
-                    ),
-                    row_with(
-                        "Every day between",
-                        "Times are 24-hour. A span past midnight, like 22:00 to 07:00, works.",
-                        times,
-                        switch(auto.schedule, "Every day between these times", context.callback(Message::Schedule)),
-                    ),
-                ],
-            ),
-        )))
+        cards.row_with(
+            "Every day between",
+            "Times are 24-hour. A span past midnight, like 22:00 to 07:00, works.",
+            under,
+            Some(ui::switch(
+                "schedule",
+                "Every day between these times",
+                auto.schedule,
+                true,
+                p,
+                on.bool(Message::Schedule),
+            )),
+        );
+        widgets::page("auto-pause", cards.done())
     }
 
-    pub(super) fn settings_page(&self, context: &ViewContext<Self>) -> View {
+    pub(super) fn settings_page(&self, on: &On, p: &Palette) -> AnyElement {
         let appearance = &self.settings.appearance;
         let theme = THEMES
             .iter()
-            .position(|name| *name == appearance.theme)
+            .position(|(key, _)| *key == appearance.theme)
             .unwrap_or(0);
-        let glass = GLASSES
+        let accent = ACCENTS
             .iter()
-            .position(|name| *name == appearance.glass())
+            .position(|(key, _)| key.eq_ignore_ascii_case(&appearance.accent))
             .unwrap_or(0);
+        let backdrop = match super::backdrop(appearance) {
+            BackdropMode::FrostedGlass => 0,
+            BackdropMode::Subtle => 1,
+            BackdropMode::Solid => 2,
+        };
+        let names = |list: &[(&'static str, &'static str); 3]| -> [&'static str; 3] {
+            [list[0].1, list[1].1, list[2].1]
+        };
+        let mut cards = Cards::new(
+            "Settings",
+            "For Blurman itself. Each app's glass is set on the Apps page.",
+            p,
+        );
+        cards.heading("Appearance");
+        cards.row(
+            "Theme",
+            "Light, dark, or whatever Windows is set to",
+            Some(ui::choices("theme", "Theme", &names(&THEMES), theme, true, p, on.index(Message::Theme))),
+        );
+        cards.row(
+            "Accent",
+            "The color of buttons, switches and the page you are on",
+            Some(ui::choices("accent", "Accent", &names(&ACCENTS), accent, true, p, on.index(Message::Accent))),
+        );
+        cards.row(
+            "Backdrop",
+            "What shows behind this window: frosted glass, a faint tint of the desktop, or a solid color",
+            Some(ui::choices(
+                "backdrop",
+                "Backdrop",
+                &names(&super::window::BACKDROPS),
+                backdrop,
+                true,
+                p,
+                on.index(Message::Backdrop),
+            )),
+        );
+        cards.row(
+            "Compact sidebar",
+            "Only the pages' icons",
+            Some(ui::switch(
+                "compact",
+                "Compact sidebar",
+                appearance.compact_sidebar,
+                true,
+                p,
+                on.bool(Message::Compact),
+            )),
+        );
+        cards.heading("Startup and tray");
+        cards.row(
+            "Start with Windows",
+            "Starts quietly in the tray when you sign in, so your apps are frosted from the start.",
+            Some(ui::switch("startup", "Start with Windows", self.startup, true, p, on.bool(Message::Startup))),
+        );
+        cards.row(
+            "Keep in tray when the window closes",
+            "Apps stay frosted. Click the tray icon to come back, or right-click it to pause, switch apps, or exit.",
+            Some(ui::switch(
+                "tray",
+                "Keep in tray when the window closes",
+                self.settings.close_to_tray,
+                true,
+                p,
+                on.bool(Message::Tray),
+            )),
+        );
         // BLURMAN_UI_STORE (debug builds, for the Store's pictures) shows it as the Store has it.
         let store_version = crate::package::is_packaged()
             || (cfg!(debug_assertions) && std::env::var_os("BLURMAN_UI_STORE").is_some());
-        let updates: Vec<View> = if store_version {
-            vec![row(
+        cards.heading("Updates");
+        if store_version {
+            cards.row(
                 "Updates come from the Microsoft Store",
                 "The Store installs new versions of Blurman on its own.",
-                Border::new(),
-            )]
+                None,
+            );
         } else {
             // A copy built from the source: new versions come from the Store, or from building
             // it again.
-            vec![row(
+            cards.row(
                 "Get Blurman from the Microsoft Store",
                 "Signed by Microsoft, and it updates itself.",
-                Button::new()
-                    .content("Open the Store")
-                    .on_click(context.message(Message::OpenStore)),
-            )]
-        };
-        let groups = StackPanel::new().spacing(22.0).max_width(1000.0).children((
-            page_header(
-                "Settings",
-                "For Blurman itself. Each app's glass is set on the Apps page.",
-            ),
-            section(
-                "Appearance",
-                vec![
-                    row(
-                        "Theme",
-                        "Light, dark, or whatever Windows is set to",
-                        ComboBox::new()
-                            .automation_name("Theme")
-                            .min_width(200.0)
-                            .items_source(["Use Windows setting", "Light", "Dark"])
-                            .selected_index(Some(theme))
-                            .on_selection_changed(context.callback(Message::Theme)),
-                    ),
-                    row(
-                        "Window glass",
-                        "The glass behind this window. It stays glass while you use other apps.",
-                        ComboBox::new()
-                            .automation_name("Window glass")
-                            .min_width(200.0)
-                            .items_source(["Mica", "Mica Alt", "Acrylic"])
-                            .selected_index(Some(glass))
-                            .on_selection_changed(context.callback(Message::Glass)),
-                    ),
-                    row(
-                        "Compact sidebar",
-                        "Only the pages' icons",
-                        switch(appearance.compact_sidebar, "Compact sidebar", context.callback(Message::Compact)),
-                    ),
-                ],
-            ),
-            section(
-                "Startup and tray",
-                vec![
-                    row(
-                        "Start with Windows",
-                        "Starts quietly in the tray when you sign in, so your apps are frosted from the start.",
-                        switch(self.startup, "Start with Windows", context.callback(Message::Startup)),
-                    ),
-                    row(
-                        "Keep in tray when the window closes",
-                        "Apps stay frosted. Click the tray icon to come back, or right-click it to pause, switch apps, or exit.",
-                        switch(self.settings.close_to_tray, "Keep in tray when the window closes", context.callback(Message::Tray)),
-                    ),
-                ],
-            ),
-            section("Updates", updates),
-            section(
-                "Rules and presets",
-                vec![
-                    row(
-                        "Where they are kept",
-                        &rules::app_dir_on_disk().display().to_string(),
-                        Button::new()
-                            .automation_name("Open folder")
-                            .on_click(context.message(Message::OpenFolder))
-                            .content(with_glyph("\u{E838}", "Open folder")),
-                    ),
-                    row(
-                        "Delete every rule",
-                        "Every app goes back to normal. Presets and settings stay. Blurman asks first.",
-                        Button::new()
-                            .is_enabled(!self.store.rules.is_empty())
-                            .content("Delete all rules…")
-                            .on_click(context.message(Message::AskDeleteAll))
-                            .content_dialog(
-                                ContentDialog::new()
-                                    .title("Delete every rule?")
-                                    .content("Every app goes back to normal, and Blurman forgets how you frosted them. Your presets stay.")
-                                    .primary_button_text("Delete all")
-                                    .close_button_text("Cancel")
-                                    .default_button(ContentDialogButton::Close)
-                                    .is_open(self.asking_delete_all)
-                                    .on_closed(context.callback(Message::DeleteAllClosed)),
-                            ),
-                    ),
-                ],
-            ),
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(4.0)
-                .children((
-                    caption(&format!(
-                        "Blurman {} · Each frosted app is faded, and a blurred glass window sits right behind it. MIT license ·",
-                        env!("CARGO_PKG_VERSION")
-                    ))
-                    .vertical_alignment(VerticalAlignment::Center),
-                    HyperlinkButton::new()
-                        .content("Source on GitHub")
-                        .navigate_uri("https://github.com/ruxnlabs/blurman")
-                        .unwrap_or_else(|_| HyperlinkButton::new().content("Source on GitHub")),
-                )),
-        ));
-        page_frame(groups)
+                Some(ui::button("open-store", "Open the Store", BtnKind::Secondary, true, p, on.click(Message::OpenStore))),
+            );
+        }
+        cards.heading("Rules and presets");
+        cards.row(
+            "Where they are kept",
+            &rules::app_dir_on_disk().display().to_string(),
+            Some(widgets::glyph_button(
+                "open-folder",
+                '\u{E838}',
+                "Open folder",
+                BtnKind::Secondary,
+                true,
+                p,
+                on.click(Message::OpenFolder),
+            )),
+        );
+        cards.row(
+            "Delete every rule",
+            "Every app goes back to normal. Presets and settings stay. Blurman asks first.",
+            Some(ui::button(
+                "delete-all",
+                "Delete all rules…",
+                BtnKind::Danger,
+                !self.store.rules.is_empty(),
+                p,
+                on.click(Message::AskDeleteAll),
+            )),
+        );
+        let about = format!(
+            "Blurman {} · Each frosted app is faded, and a blurred glass window sits right behind it. MIT license ·",
+            env!("CARGO_PKG_VERSION")
+        );
+        let press = drive::pressable("Source on GitHub", true, on.click(Message::OpenSource));
+        cards.between(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(ui::caption(&about, p))
+                .child(
+                    div()
+                        .id("source")
+                        .text_size(px(12.0))
+                        .text_color(p.accent)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.underline())
+                        .on_click(move |e, w, cx| press(e, w, cx))
+                        .child("Source on GitHub"),
+                )
+                .into_any_element(),
+        );
+        widgets::page("settings", cards.done())
     }
 }
 
@@ -509,7 +502,7 @@ fn preset_summary(look: &Look) -> String {
 
 /// A tile in a preset's color: a sample red through its saturation, milk and tint, and lighter
 /// on one side the more it shows through. Theme and accent tints show what they are right now.
-fn swatch(look: &Look) -> View {
+fn swatch(look: &Look, p: &Palette) -> AnyElement {
     let finish = &look.finish;
     let tint = crate::glass::tint_now(finish);
     let base = [170.0f32, 60.0, 80.0];
@@ -523,24 +516,23 @@ fn swatch(look: &Look) -> View {
     let channel = |index: usize, tint: u8| {
         let saturated = (grey + (base[index] - grey) * saturation).clamp(0.0, 255.0);
         let milky = saturated + (242.0 - saturated) * milk;
-        (milky + (tint as f32 - milky) * amount)
-            .round()
-            .clamp(0.0, 255.0) as u8
+        (milky + (tint as f32 - milky) * amount).round().clamp(0.0, 255.0) as u8
     };
-    let color = Color::rgb(channel(0, tint.0), channel(1, tint.1), channel(2, tint.2));
-    let glass = (look.transparency as f32 * 1.4 * 0.25).round() as u8;
-    Border::new()
-        .width(44.0)
-        .height(44.0)
-        .corner_radius(10.0)
-        .background(color)
-        .vertical_alignment(VerticalAlignment::Center)
-        .content(
-            Border::new()
-                .width(22.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .corner_radius(10.0)
-                .background(Color::argb(glass, 255, 255, 255)),
+    let color = mapping::Rgb(channel(0, tint.0), channel(1, tint.1), channel(2, tint.2));
+    let glass = look.transparency as f32 * 1.4 * 0.25 / 255.0;
+    div()
+        .size(px(44.0))
+        .flex_shrink_0()
+        .rounded(px(10.0))
+        .overflow_hidden()
+        .border_1()
+        .border_color(p.border)
+        .bg(super::window::rgb(color))
+        .child(
+            div()
+                .w(px(22.0))
+                .h_full()
+                .bg(gpui::Rgba { r: 1.0, g: 1.0, b: 1.0, a: glass }),
         )
-        .into()
+        .into_any_element()
 }
